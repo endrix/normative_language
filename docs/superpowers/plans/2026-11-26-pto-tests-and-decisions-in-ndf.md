@@ -5,8 +5,8 @@ same day: tests reach the index through an opt-in **discovery switch**
 (section 2a), so pto-spec needs no change at any phase.
 
 **Progress (2026-11-26):** phases 0 and 1 are done on `feat/pto-evidence`, and
-so is phase 2 in normative_language. Its ndf-ide task (2.3) waits for your go
-ahead. Details in the outcome sections at the end.
+so are phases 2 and 3 in normative_language. Their ndf-ide tasks (2.3 and 3.4)
+wait for your go-ahead. Details in the outcome sections at the end.
 
 **Goal:** ndf-ide shows, for a PTO-SPEC clause, which tests verify it, of
 which kind, and which decisions (ADRs) changed it. Its coverage view then
@@ -292,16 +292,16 @@ working coverage on PTO-SPEC; the rest builds on them.
 Following the precedent of `8e48c49` (a model link that only implements is a
 count on its clauses):
 
-- [ ] **3.1** `diagram.rs`: a node with `pto_entity=test` whose every edge in
+- [x] **3.1** `diagram.rs`: a node with `pto_entity=test` whose every edge in
       the current document is a `verifies` into one of the document's clauses
       is folded into those clauses:
       - each clause shows a badge such as `5 tests`;
       - its panel lists the tests under **Verified by**, each with its kind and
         a link to the test's header line.
-- [ ] **3.2** Test files are not documents. The outline keeps its current
+- [x] **3.2** Test files are not documents. The outline keeps its current
       size; with 4,548 test files it would otherwise exceed `OUTLINE_BUDGET`
       (2000).
-- [ ] **3.3** `--view verifies` on a clause draws its tests as full nodes (the
+- [x] **3.3** `--view verifies` on a clause draws its tests as full nodes (the
       trace is where they appear as nodes). The largest fan-in measured is 45
       tests on one requirement, which is a readable trace.
 - [ ] **3.4** ndf-ide:
@@ -534,3 +534,52 @@ allowlist starts empty and gains entries only for the phase 2 report fields
 
 **Still to do in phase 2:** task 2.3 and the ndf-ide half of 2.4, in ndf-ide on
 a branch, once you approve touching it.
+
+## Phase 3 outcome (2026-11-26)
+
+**What was built (normative_language only, `diagram.rs`)**
+
+Every rule below is keyed on `pto_entity=test`.
+- **Document view:** a PTO test whose every edge in the document is a
+  `verifies` into its clauses is folded, next to the implementer fold of
+  `8e48c49`. Each clause gets a badge (`34 tests`) and a `Verified by` fact,
+  placed before Trace. The fact opens with the count by kind and lists each
+  test as `kind [ID](file#Lline): summary`, linking to the test's own record.
+  `fold_implementers` and the new `fold_tests` share `fold_into`, and the
+  implementer output is unchanged.
+- **Trace view:** a PTO test that isn't a seed is a leaf.
+- **Overview and outline:** `DocumentInfo.listed` is false for a file whose
+  clauses are all PTO tests. The overview's document nodes and aggregated
+  edges, and the outline, skip such files, but they remain documents, so
+  opening or navigating to one draws it. The overview's facts count
+  Documents and Clauses without them, and add a `Tests` fact when there are
+  any.
+- **Tests:** a fixture `tests/fixtures/pto-asl-diagram` (widget and gadget
+  units, four tests) and 3 tests in `crates/ndf-compiler/tests/diagram.rs`.
+- **Documentation:** a paragraph in `docs/adapters/pto-asl.md`.
+
+**Where this departs from the plan above**
+- **The trace needed a rule, not just measurement.** Task 3.3 assumed that
+  `--view verifies` would show at most 45 tests. But the trace runs breadth
+  first and both ways, so through tests that verify several instructions it
+  reached 2,047 nodes from B.IOT. A test reached from somewhere else is now a
+  leaf, and B.IOT's trace is its 34 tests.
+- **Test files stay documents.** Task 3.2 said they are not documents. They
+  are hidden from the overview and outline instead, so a test file can still
+  be opened, and a trace node can still navigate into it.
+- **The Trace fact still lists every edge**, as the implementer fold left it.
+  Its in-diagram links to folded tests fall back to the file.
+
+**Results on pto-spec with `--discover pto-tests`**
+- **`asl/block/operands/B.IOT.asl`:** 7 nodes and 6 edges, as without
+  discovery; before folding it was 78 and 82. `PTO-INST-BLOCK-B-IOT` shows
+  `34 tests` ("1 atomicity, 2 boundary, 2 decode-positive, 18 execution,
+  7 fault, 4 state-transition"), and `PTO-B-IOT-STREAM-001` shows `42 tests`.
+- **The verifies trace of `PTO-INST-BLOCK-B-IOT`:** 35 nodes and 34 edges.
+- **Overview:** the hierarchy, nodes and edges are identical to the overview
+  without discovery. The facts read Documents 961, Clauses 2,139, Tests 4,548
+  and Edges 9,534.
+- **Parity:** 663 outputs, 0 differ.
+
+**Still to do in phase 3:** task 3.4 (the ndf-ide `ndf.discover` setting, a
+render check and a transform test), once you approve touching ndf-ide.

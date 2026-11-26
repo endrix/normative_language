@@ -422,6 +422,10 @@ struct DocumentInfo<'a> {
     path: String,
     node: Option<&'a Node>,
     clause_count: usize,
+    /// Whether the overview and the outline list it: every document but a
+    /// file of PTO tests only, of which a project can have thousands. Such a
+    /// file is still a document, drawn when it is opened or navigated to.
+    listed: bool,
 }
 
 /// The unit a request names.
@@ -704,6 +708,11 @@ impl<'a> Project<'a> {
         self.graph.edges.iter().chain(&self.implied_edges)
     }
 
+    /// The documents the overview and the outline list.
+    fn listed_documents(&self) -> impl Iterator<Item = &DocumentInfo<'a>> {
+        self.documents.iter().filter(|document| document.listed)
+    }
+
     /// One document: its clauses, the typed edges between them, and every
     /// clause outside it that an edge reaches, drawn once as an external node.
     fn document_view(
@@ -741,24 +750,33 @@ impl<'a> Project<'a> {
             .copied()
             .filter(|id| self.implements_only(id, &edges, &clause_ids))
             .collect();
+        // A PTO test that only verifies clauses of this one is evidence for
+        // them, the same way: an instruction can have dozens (B.IOT's
+        // clauses, 71). Each clause it verifies counts it and lists it.
+        let tested: BTreeSet<&NodeId> = foreign
+            .iter()
+            .copied()
+            .filter(|id| self.verifies_only(id, &edges, &clause_ids))
+            .collect();
         // A set: a source file is one link however many of its lines say
         // they implement the clause, each its own edge.
         let mut implementers: BTreeMap<&NodeId, BTreeSet<&NodeId>> = BTreeMap::new();
+        let mut verifiers: BTreeMap<&NodeId, BTreeSet<&NodeId>> = BTreeMap::new();
         let edges: Vec<&Edge> = edges
             .into_iter()
             .filter(|edge| {
-                if folded.contains(&edge.source) {
-                    implementers
-                        .entry(&edge.target)
-                        .or_default()
-                        .insert(&edge.source);
-                    false
+                let by = if folded.contains(&edge.source) {
+                    &mut implementers
+                } else if tested.contains(&edge.source) {
+                    &mut verifiers
                 } else {
-                    true
-                }
+                    return true;
+                };
+                by.entry(&edge.target).or_default().insert(&edge.source);
+                false
             })
             .collect();
-        foreign.retain(|id| !folded.contains(id));
+        foreign.retain(|id| !folded.contains(id) && !tested.contains(id));
 
         let mut nodes = Vec::with_capacity(clauses.len() + foreign.len());
         let mut scopes = Scopes::default();
@@ -774,6 +792,9 @@ impl<'a> Project<'a> {
             );
             if let Some(by) = implementers.get(&clause.id) {
                 self.fold_implementers(&mut node, &by.iter().copied().collect::<Vec<_>>());
+            }
+            if let Some(by) = verifiers.get(&clause.id) {
+                self.fold_tests(&mut node, by);
             }
             // What the clause obliges, in its own sentence, on its card.
             if let Some(rule) = rule_sentence(&clause.body) {
@@ -892,7 +913,18 @@ impl<'a> Project<'a> {
                 queue.push_back(seed);
             }
         }
+        let seeds: BTreeSet<&NodeId> = seen.clone();
         while let Some(id) = queue.pop_front() {
+            // A PTO test reached from a clause is evidence for it, and a
+            // leaf: through the other clauses it verifies, and their tests,
+            // one instruction's verifies trace reached 2,047 nodes.
+            if !seeds.contains(id)
+                && self
+                    .find_node(id)
+                    .is_some_and(|(_, node)| is_pto_test(node))
+            {
+                continue;
+            }
             let Some(indices) = self.edges_by_end.get(id) else {
                 continue;
             };
@@ -990,6 +1022,7 @@ impl<'a> Project<'a> {
         let mut nodes: Vec<DiagramNode> = self
             .documents
             .iter()
+            .filter(|document| document.listed)
             .map(|document| self.document_node(document))
             .collect();
 
@@ -1005,9 +1038,12 @@ impl<'a> Project<'a> {
             else {
                 continue;
             };
+            if !from_document.listed {
+                continue;
+            }
             let to = match self.resolve(&edge.target) {
                 Target::Local { document, .. } => {
-                    if document.path == from_document.path {
+                    if document.path == from_document.path || !document.listed {
                         continue;
                     }
                     document_node_id(&document.id)
@@ -1071,15 +1107,22 @@ impl<'a> Project<'a> {
             .collect();
 
         let mut meta = self.unit_meta(self.id, self.id, &self.absolute(MANIFEST_FILE));
-        meta.insert(
-            "facts".to_owned(),
-            json!([
-                { "label": "Project", "value": self.id },
-                { "label": "Documents", "value": self.documents.len().to_string() },
-                { "label": "Clauses", "value": self.graph.nodes.iter().filter(|node| node.kind != NodeKind::Document).count().to_string() },
-                { "label": "Edges", "value": self.graph.edges.len().to_string() },
-            ]),
-        );
+        let tests = self
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| is_pto_test(node))
+            .count();
+        let mut facts = vec![
+            json!({ "label": "Project", "value": self.id }),
+            json!({ "label": "Documents", "value": self.listed_documents().count().to_string() }),
+            json!({ "label": "Clauses", "value": self.graph.nodes.iter().filter(|node| node.kind != NodeKind::Document && !is_pto_test(node)).count().to_string() }),
+        ];
+        if tests > 0 {
+            facts.push(json!({ "label": "Tests", "value": tests.to_string() }));
+        }
+        facts.push(json!({ "label": "Edges", "value": self.graph.edges.len().to_string() }));
+        meta.insert("facts".to_owned(), Value::Array(facts));
         Ok(self.finish(
             format!("wf:{}", self.id),
             nodes,
@@ -1215,36 +1258,32 @@ impl<'a> Project<'a> {
                 })
     }
 
+    /// Whether `id`, outside the document, is a PTO test whose every edge in
+    /// the document is a `verifies` into one of its clauses.
+    fn verifies_only(&self, id: &NodeId, edges: &[&Edge], clause_ids: &BTreeSet<&NodeId>) -> bool {
+        self.find_node(id)
+            .is_some_and(|(_, node)| is_pto_test(node))
+            && edges
+                .iter()
+                .filter(|edge| &edge.source == id || &edge.target == id)
+                .all(|edge| {
+                    &edge.source == id
+                        && edge.edge_type == "verifies"
+                        && clause_ids.contains(&edge.target)
+                })
+    }
+
     /// Put the model links folded into a clause on its node: a count among
     /// its badges (`3 impl`), and an `Implemented by` fact before its trace,
     /// each link opening the code where it is.
     fn fold_implementers(&self, node: &mut DiagramNode, implementers: &[&NodeId]) {
-        // Both halves or neither: a count with no list would explain nothing.
-        let array = |meta: &mut Map<String, Value>, key: &str| {
-            if !matches!(meta.get(key), Some(Value::Array(_))) {
-                meta.insert(key.to_owned(), Value::Array(Vec::new()));
-            }
-        };
-        array(&mut node.meta, "badges");
-        array(&mut node.meta, "facts");
-        if let Some(Value::Array(badges)) = node.meta.get_mut("badges") {
-            badges
-                .push(json!({ "text": format!("{} impl", implementers.len()), "tone": "neutral" }));
-        }
         let lines: Vec<String> = implementers
             .iter()
             .map(|id| match self.find_node(id) {
                 Some((_, model)) => {
                     let title = title_of(model);
                     let name = title.trim().trim_matches('`');
-                    match self.open_target(model).as_ref().and_then(|open| {
-                        let file = open["file"].as_str()?;
-                        let place = open["line"]
-                            .as_u64()
-                            .map(|line| format!("#L{line}"))
-                            .unwrap_or_default();
-                        Some(format!("{}{place}", link_path(Path::new(file))))
-                    }) {
+                    match self.code_link(model) {
                         Some(href) => format!("- [`{name}`]({href})"),
                         None => format!("- `{name}`"),
                     }
@@ -1252,17 +1291,83 @@ impl<'a> Project<'a> {
                 None => format!("- `{}`", id.local_id()),
             })
             .collect();
-        let fact =
-            json!({ "label": "Implemented by", "value": lines.join("\n"), "markdown": true });
-        if let Some(Value::Array(facts)) = node.meta.get_mut("facts") {
-            let at = facts
-                .iter()
-                .position(|fact| {
-                    matches!(fact["label"].as_str(), Some("Trace" | "Body" | "Contract"))
-                })
-                .unwrap_or(facts.len());
-            facts.insert(at, fact);
+        fold_into(
+            node,
+            format!("{} impl", implementers.len()),
+            "Implemented by",
+            lines.join("\n"),
+        );
+    }
+
+    /// Put the PTO tests folded into a clause on its node: a count among its
+    /// badges (`5 tests`), and a `Verified by` fact before its trace that
+    /// counts them by kind ("3 execution, 2 fault") and lists them that way,
+    /// each opening its test file at its record.
+    fn fold_tests(&self, node: &mut DiagramNode, tests: &BTreeSet<&NodeId>) {
+        // (kind, id, where the test is): sorted by kind, then id.
+        let mut entries: Vec<_> = tests
+            .iter()
+            .map(|&id| {
+                let found = self.find_node(id);
+                let kind = found
+                    .and_then(|(_, test)| test.attributes.get("test_kind"))
+                    .map_or("test", String::as_str);
+                (kind, id, found)
+            })
+            .collect();
+        entries.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
+        let mut kinds: Vec<(&str, usize)> = Vec::new();
+        for (kind, _, _) in &entries {
+            match kinds.last_mut() {
+                Some((last, count)) if last == kind => *count += 1,
+                _ => kinds.push((kind, 1)),
+            }
         }
+        let summary = kinds
+            .iter()
+            .map(|(kind, count)| format!("{count} {kind}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let lines = entries.iter().map(|(kind, id, found)| {
+            let name = id.local_id();
+            let link = match found {
+                // The test's own record, where its file says what it checks.
+                Some((root, test)) => format!(
+                    "[`{name}`]({}#L{})",
+                    link_path(Path::new(&absolute_in(root, &test.source.path))),
+                    test.source.line
+                ),
+                None => format!("`{name}`"),
+            };
+            match found
+                .map(|(_, test)| test.title.trim())
+                .filter(|title| !title.is_empty())
+            {
+                Some(title) => format!("- {kind} {link}: {title}"),
+                None => format!("- {kind} {link}"),
+            }
+        });
+        let count = tests.len();
+        fold_into(
+            node,
+            format!("{count} test{}", if count == 1 { "" } else { "s" }),
+            "Verified by",
+            std::iter::once(summary)
+                .chain(lines)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+
+    /// A link to the line `node` is written on, for a panel's Markdown.
+    fn code_link(&self, node: &Node) -> Option<String> {
+        let open = self.open_target(node)?;
+        let file = open["file"].as_str()?;
+        let place = open["line"]
+            .as_u64()
+            .map(|line| format!("#L{line}"))
+            .unwrap_or_default();
+        Some(format!("{}{place}", link_path(Path::new(file))))
     }
 
     /// A clause outside the unit: the clause it is, drawn external and
@@ -1653,11 +1758,11 @@ impl<'a> Project<'a> {
             .values()
             .map(|dependency| dependency.documents.len())
             .sum();
-        let mut budget =
-            OUTLINE_BUDGET.saturating_sub(1 + self.documents.len() + dependency_documents);
+        let listed = self.listed_documents().count();
+        let mut budget = OUTLINE_BUDGET.saturating_sub(1 + listed + dependency_documents);
 
         let mut children: Vec<HierarchyEntry> = Vec::new();
-        for document in self.documents.iter().take(OUTLINE_BUDGET) {
+        for document in self.listed_documents().take(OUTLINE_BUDGET) {
             let clauses = clauses_by_path
                 .get(document.path.as_str())
                 .map(Vec::as_slice)
@@ -1710,8 +1815,8 @@ impl<'a> Project<'a> {
             ));
         }
         HierarchyEntry {
-            node_count: Some(self.documents.len()),
-            truncated: self.documents.len() > OUTLINE_BUDGET,
+            node_count: Some(listed),
+            truncated: listed > OUTLINE_BUDGET,
             children,
             ..HierarchyEntry::row(
                 Vec::new(),
@@ -2233,6 +2338,7 @@ fn documents_of(graph: &Graph) -> Vec<DocumentInfo<'_>> {
                     path: path.to_owned(),
                     node: Some(node),
                     clause_count,
+                    listed: listed(&nodes),
                 },
                 None => stem_document(path, nodes.into_iter()),
             }
@@ -2244,12 +2350,60 @@ fn documents_of(graph: &Graph) -> Vec<DocumentInfo<'_>> {
 /// too.
 fn stem_document<'a>(path: &str, nodes: impl Iterator<Item = &'a Node>) -> DocumentInfo<'a> {
     let stem = file_stem(Path::new(path));
+    let nodes: Vec<&Node> = nodes.collect();
     DocumentInfo {
         id: stem.clone(),
         title: stem,
         path: path.to_owned(),
         node: None,
-        clause_count: nodes.filter(|node| node.kind != NodeKind::Document).count(),
+        clause_count: nodes
+            .iter()
+            .filter(|node| node.kind != NodeKind::Document)
+            .count(),
+        listed: listed(&nodes),
+    }
+}
+
+/// Whether a file of these nodes is listed: unless all its clauses, and it
+/// has some, are PTO tests.
+fn listed(nodes: &[&Node]) -> bool {
+    let mut clauses = nodes
+        .iter()
+        .filter(|node| node.kind != NodeKind::Document)
+        .peekable();
+    clauses.peek().is_none() || !clauses.all(|node| is_pto_test(node))
+}
+
+/// Whether `node` is a PTO-SPEC AVS test (`pto_entity=test`): evidence for
+/// the clauses it verifies, drawn on them rather than beside them. A test
+/// clause of a Markdown document is not one.
+fn is_pto_test(node: &Node) -> bool {
+    node.kind == NodeKind::Test
+        && node
+            .attributes
+            .get("pto_entity")
+            .is_some_and(|entity| entity == "test")
+}
+
+/// Fold what a clause gathers into its node: a `badge` among its badges and
+/// a Markdown fact `label` before its trace, body or contract. Both halves
+/// or neither: a count with no list would explain nothing.
+fn fold_into(node: &mut DiagramNode, badge: String, label: &str, value: String) {
+    for key in ["badges", "facts"] {
+        if !matches!(node.meta.get(key), Some(Value::Array(_))) {
+            node.meta.insert(key.to_owned(), Value::Array(Vec::new()));
+        }
+    }
+    if let Some(Value::Array(badges)) = node.meta.get_mut("badges") {
+        badges.push(json!({ "text": badge, "tone": "neutral" }));
+    }
+    let fact = json!({ "label": label, "value": value, "markdown": true });
+    if let Some(Value::Array(facts)) = node.meta.get_mut("facts") {
+        let at = facts
+            .iter()
+            .position(|fact| matches!(fact["label"].as_str(), Some("Trace" | "Body" | "Contract")))
+            .unwrap_or(facts.len());
+        facts.insert(at, fact);
     }
 }
 

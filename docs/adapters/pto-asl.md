@@ -117,6 +117,23 @@ with `--discover pto-tests` this matches PTO-SPEC's own
 `release-traceability-readiness.json` (677 executable, 0 uncovered at
 `a89a53d48`).
 
+In `ndf diagram` a test is evidence for the clauses it verifies, drawn on
+them rather than beside them:
+- **Document diagrams:** a test whose every edge there is a `verifies` into
+  the document's clauses is folded into them. Each clause counts its tests
+  among its badges (`5 tests`) and lists them in a `Verified by` fact. The
+  list is counted by kind (`18 execution, 7 fault`), and each test links to
+  its record. A test with any other edge there, such as a scaffold's
+  `depends-on`, is drawn as a node.
+- **`--view verifies`:** a clause's trace draws its tests and stops at them.
+  It doesn't follow a test to the other clauses it verifies, and their tests
+  in turn.
+- **Overview and outline:** files that hold only tests are still documents,
+  drawn when opened or navigated to, but the project overview and outline
+  don't list them. The overview counts them in a `Tests` fact.
+
+A test clause of a Markdown document is drawn as before.
+
 ## Diagnostics
 
 | Code | Failure |

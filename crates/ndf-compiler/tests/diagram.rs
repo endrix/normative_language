@@ -2,11 +2,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ndf_compiler::adapters::Discovery;
 use ndf_compiler::diagram::{
     DiagramRequest, GraphDocument, GroupBy, ROOT_SCOPE, VIEWS, build_diagram,
     document_relative_path, export_payload, failure_document, file_uri,
 };
-use ndf_compiler::project::{find_project_root, load_project};
+use ndf_compiler::project::{find_project_root, load_project, load_project_with};
 use serde_json::Value;
 use tempfile::tempdir;
 
@@ -1309,5 +1310,218 @@ fn a_file_uri_percent_encodes_what_a_consumer_would() {
     assert_eq!(
         file_uri("/tmp/ünïcode.md"),
         "file:///tmp/%C3%BCn%C3%AFcode.md"
+    );
+}
+
+/// A diagram of the PTO fixture with two units, their contracts and four
+/// tests: one verifying the widget, one the widget and the gadget, one the
+/// gadget, and one depending on the widget through its scaffold.
+fn pto_diagram(
+    file: &str,
+    workflow: Option<&str>,
+    view: Option<&str>,
+    discovery: &[Discovery],
+) -> GraphDocument {
+    let root = repository()
+        .join("tests/fixtures/pto-asl-diagram")
+        .canonicalize()
+        .unwrap();
+    let loaded = load_project_with(&root, discovery).unwrap();
+    build_diagram(&DiagramRequest {
+        project_root: &root,
+        manifest: &loaded.manifest,
+        graph: &loaded.graph,
+        dependencies: &loaded.dependencies,
+        file: &root.join(file),
+        group: GroupBy::None,
+        workflow,
+        view,
+    })
+    .unwrap()
+}
+
+fn drawn(document: &GraphDocument) -> BTreeSet<String> {
+    document
+        .graph
+        .nodes
+        .iter()
+        .map(|node| node.id.trim_start_matches("node:scope:root:").to_owned())
+        .collect()
+}
+
+#[test]
+fn a_pto_test_that_only_verifies_is_a_count_on_its_clauses() {
+    let document = pto_diagram("asl/widget.asl", None, None, &[Discovery::PtoTests]);
+
+    // The two tests that only verify are not drawn; the scaffolded one,
+    // which depends on the widget, is, with its edges.
+    assert_eq!(
+        drawn(&document),
+        BTreeSet::from(
+            [
+                "PTO-AVS-TILE-WIDGET-UNIT-001",
+                "PTO-TILE-WIDGET",
+                "PTO-TILE-WIDGET-CONTRACT-001",
+            ]
+            .map(str::to_owned)
+        )
+    );
+    assert!(
+        document.graph.edges.iter().all(|edge| {
+            !edge.from.contains("WIDGET-EXEC") && !edge.from.contains("WIDGET-FAULT")
+        })
+    );
+
+    let contract = document
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id.ends_with("PTO-TILE-WIDGET-CONTRACT-001"))
+        .unwrap();
+    let badges: Vec<&str> = contract.meta["badges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|badge| badge["text"].as_str().unwrap())
+        .collect();
+    assert!(badges.contains(&"2 tests"), "{badges:?}");
+    let facts = contract.meta["facts"].as_array().unwrap();
+    let labels: Vec<&str> = facts
+        .iter()
+        .map(|fact| fact["label"].as_str().unwrap())
+        .collect();
+    let verified = labels.iter().position(|&label| label == "Verified by");
+    assert!(
+        verified.is_some() && verified < labels.iter().position(|&label| label == "Trace"),
+        "{labels:?}"
+    );
+    let value = facts[verified.unwrap()]["value"].as_str().unwrap();
+    let lines: Vec<&str> = value.lines().collect();
+    assert_eq!(lines[0], "1 execution, 1 fault");
+    assert!(lines[1].starts_with("- execution [`PTO-AVS-TILE-WIDGET-EXEC-001`]("));
+    assert!(
+        lines[1]
+            .ends_with("tests/asl/widget/widget-exec-001.asl#L2): A widget publishes its result")
+    );
+    assert!(lines[2].starts_with("- fault [`PTO-AVS-TILE-WIDGET-FAULT-001`]("));
+    assert!(lines[2].contains("widget-fault-001.asl#L1)"));
+
+    // Without discovery there is nothing to fold.
+    let declared = pto_diagram("asl/widget.asl", None, None, &[]);
+    assert_eq!(
+        drawn(&declared),
+        BTreeSet::from(["PTO-TILE-WIDGET", "PTO-TILE-WIDGET-CONTRACT-001"].map(str::to_owned))
+    );
+}
+
+#[test]
+fn a_verifies_trace_draws_the_tests_and_stops_at_them() {
+    let trace = pto_diagram(
+        "asl/widget.asl",
+        Some("PTO-TILE-WIDGET-CONTRACT-001"),
+        Some("verifies"),
+        &[Discovery::PtoTests],
+    );
+    // Not the gadget the fault test also verifies, nor the gadget's test.
+    assert_eq!(
+        drawn(&trace),
+        BTreeSet::from(
+            [
+                "PTO-AVS-TILE-WIDGET-EXEC-001",
+                "PTO-AVS-TILE-WIDGET-FAULT-001",
+                "PTO-TILE-WIDGET-CONTRACT-001",
+            ]
+            .map(str::to_owned)
+        )
+    );
+    assert_eq!(trace.graph.edges.len(), 2);
+
+    // A test the trace starts from is followed: the clauses it verifies, and
+    // their tests, which stop it.
+    let from_test = pto_diagram(
+        "tests/asl/widget/widget-fault-001.asl",
+        None,
+        Some("verifies"),
+        &[Discovery::PtoTests],
+    );
+    assert_eq!(
+        drawn(&from_test),
+        BTreeSet::from(
+            [
+                "PTO-AVS-TILE-GADGET-BOUND-001",
+                "PTO-AVS-TILE-WIDGET-EXEC-001",
+                "PTO-AVS-TILE-WIDGET-FAULT-001",
+                "PTO-TILE-GADGET-CONTRACT-001",
+                "PTO-TILE-WIDGET-CONTRACT-001",
+            ]
+            .map(str::to_owned)
+        )
+    );
+}
+
+#[test]
+fn test_files_are_documents_the_overview_and_outline_do_not_list() {
+    let declared = pto_diagram("ndf.yaml", None, None, &[]);
+    let discovered = pto_diagram("ndf.yaml", None, None, &[Discovery::PtoTests]);
+
+    assert_eq!(discovered.hierarchy, declared.hierarchy);
+    assert_eq!(discovered.graph.nodes, declared.graph.nodes);
+    assert_eq!(discovered.graph.edges, declared.graph.edges);
+    let facts = |document: &GraphDocument| -> Vec<(String, String)> {
+        document.graph.meta["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|fact| {
+                (
+                    fact["label"].as_str().unwrap().to_owned(),
+                    fact["value"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let pairs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|&(label, value)| (label.to_owned(), value.to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        facts(&declared),
+        pairs(&[
+            ("Project", "pto-spec"),
+            ("Documents", "2"),
+            ("Clauses", "4"),
+            ("Edges", "0"),
+        ])
+    );
+    assert_eq!(
+        facts(&discovered),
+        pairs(&[
+            ("Project", "pto-spec"),
+            ("Documents", "2"),
+            ("Clauses", "4"),
+            ("Tests", "4"),
+            ("Edges", "6"),
+        ])
+    );
+
+    // Opened, a test file is drawn: its test and the clauses it verifies.
+    let opened = pto_diagram(
+        "tests/asl/widget/widget-fault-001.asl",
+        None,
+        None,
+        &[Discovery::PtoTests],
+    );
+    assert_eq!(
+        drawn(&opened),
+        BTreeSet::from(
+            [
+                "PTO-AVS-TILE-WIDGET-FAULT-001",
+                "PTO-TILE-GADGET-CONTRACT-001",
+                "PTO-TILE-WIDGET-CONTRACT-001",
+            ]
+            .map(str::to_owned)
+        )
     );
 }
