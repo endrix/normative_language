@@ -15,6 +15,7 @@ state transitions.
 | Architecture state family | `PTO-STATE` | `architecture` | `pto_entity=state` |
 | Instruction | `PTO-INSTRUCTION` | `definition` | `pto_entity=instruction` |
 | Normative contract | `NDF-BEGIN` region | mapped from `kind` | `pto_kind=<kind>` |
+| AVS test | `PTO-TEST` | `test` | `pto_entity=test` |
 
 An instruction file produces both its ASL unit identity and its derived
 `PTO-INST-*` instruction identity. A `defined-in` edge links the instruction
@@ -71,6 +72,43 @@ vocabulary: `architectural-state`, `completion`, `encoding`, `fault`,
 `instruction-semantics`, `legality`, and `memory-ordering`. The adapter does
 not infer a facet unsupported by metadata.
 
+## Test metadata
+
+An AVS test file carries one record naming what it verifies:
+
+```asl
+// PTO-TEST: {"id":"PTO-AVS-AGU-C-LDI-ALIAS-001","source":"asl/scalar/agu/C.LDI.asl","requirements":["PTO-INST-SCALAR-C-LDI"],"kind":"execution","summary":"C.LDI covers absolute and temporary register selector aliases","pass_condition":"the mnemonic-owned semantic assertions hold","related_sources":[]}
+```
+
+The JSON object has these fields; others are ignored:
+
+- `id`: an uppercase `PTO-*` identity, the test node's;
+- `source`: the path of the ASL unit the test exercises, kept as the
+  attribute `unit`;
+- `requirements`: an array of `PTO-*` identities, each producing a `verifies`
+  edge from the test. It may be empty: such a test covers only its unit;
+- `kind`: the test's kind (`execution`, `boundary`, `fault`, …), kept as the
+  attribute `test_kind`;
+- `summary`: the node's title;
+- `pass_condition`: the node's body; and
+- `related_sources`: an array of paths, kept comma-joined as the attribute
+  `related_sources` when it is not empty.
+
+A `PTO-UNIT` record in a file that has a `PTO-TEST` record is the test's own
+scaffolding, not an ASL unit: it produces no `source` node and is not
+validated as a unit (its classification may name mnemonics and it may depend
+on a clause). Its `id` is kept as the test's attribute `scaffold_unit`, and
+each of its `depends_on` entries becomes a `depends-on` edge from the test. A
+file holds at most one test record and one scaffold.
+
+PTO-SPEC's `ndf.yaml` does not list its test tree, so `ndf build`, `ndf check`,
+and `ndf diagram` read it only when asked with `--discover pto-tests`: the
+files under the project's `tests/asl/` that end in `.asl` and carry a
+`PTO-TEST` record, unless the declared roots already match them. Nothing else
+under `tests/` (fixtures, canaries, configuration) is read. Without the flag a
+build reads exactly the declared roots; an index built with it is a
+convenience for tools such as an IDE and is not a release input.
+
 ## Diagnostics
 
 | Code | Failure |
@@ -81,6 +119,10 @@ not infer a facet unsupported by metadata.
 | `NDF-ASL-007` | Unresolved or cyclic ASL unit dependency |
 | `NDF-ASL-008` | Invalid or duplicate state metadata |
 | `NDF-ASL-009` | Invalid state owner, member, dependency, or cycle |
+| `NDF-ASL-010` | Invalid test record or scaffold, more than one in a file, or a test record inside an NDF region |
+
+A duplicate test identity is `NDF-ID-001`, and a requirement no node answers
+is `NDF-EDGE-001`, as for any other source.
 
 Project validation is deterministic and emits at most one dependency/cycle
 diagnostic per invalid source node. File traversal order cannot change the

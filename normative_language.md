@@ -505,13 +505,16 @@ emitting `NDF-MIG-001`. The PTO adapter maps ASL `kind` and `level` to canonical
 kind and refinement, ASL `layer` to domain, and ASL lifecycle to canonical
 status. Adapter mappings MUST NOT change PTO-SPEC ASL authority.
 
-The PTO adapter exposes four separately typed identities without changing ASL
+The PTO adapter exposes five separately typed identities without changing ASL
 semantics: ASL units are `source` nodes, architecture state families are
-`architecture` nodes, instructions are `definition` nodes, and NDF regions
-retain their mapped contract kind. An instruction is linked to its unit by
-`defined-in`; state is linked to its same-file unit by `defined-in` and the
-reciprocal `owns-state`. Consumers MUST target instruction, state, or contract
-identities, not unit provenance nodes.
+`architecture` nodes, instructions are `definition` nodes, NDF regions
+retain their mapped contract kind, and AVS test records (`PTO-TEST`) are `test`
+nodes with a `verifies` edge to each identity they name. An instruction is
+linked to its unit by `defined-in`; state is linked to its same-file unit by
+`defined-in` and the reciprocal `owns-state`. Consumers MUST target
+instruction, state, or contract identities, not unit provenance nodes. Test
+files are read when the project's roots include them, or on request with
+`--discover pto-tests`; an index built with that flag is not a release input.
 
 PTO state records use exactly this authored shape:
 

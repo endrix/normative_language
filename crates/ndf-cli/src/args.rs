@@ -45,12 +45,19 @@ pub enum Command {
         output: PathBuf,
         #[arg(long, value_enum, default_value_t = JsonFormat::Json)]
         format: JsonFormat,
+        /// Also read sources the manifest does not declare (repeatable).
+        /// Off by default; an index built with it is not a release input.
+        #[arg(long, value_enum)]
+        discover: Vec<DiscoverSource>,
     },
     Check {
         #[arg(long)]
         root: PathBuf,
         #[arg(long, value_enum, default_value_t = JsonFormat::Json)]
         format: JsonFormat,
+        /// Also read sources the manifest does not declare (repeatable).
+        #[arg(long, value_enum)]
+        discover: Vec<DiscoverSource>,
     },
     Show {
         uri: String,
@@ -127,7 +134,29 @@ pub enum Command {
         /// depends-on) instead of its structure.
         #[arg(long)]
         view: Option<String>,
+        /// Also read sources the manifest does not declare (repeatable).
+        #[arg(long, value_enum)]
+        discover: Vec<DiscoverSource>,
     },
+}
+
+/// Sources `--discover` can add to the declared roots.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
+pub enum DiscoverSource {
+    /// PTO-SPEC's tests: `tests/asl/**/*.asl` files with a `// PTO-TEST:` record.
+    #[value(name = "pto-tests")]
+    PtoTests,
+}
+
+impl DiscoverSource {
+    pub fn all(values: &[Self]) -> Vec<ndf_compiler::adapters::Discovery> {
+        values
+            .iter()
+            .map(|value| match value {
+                Self::PtoTests => ndf_compiler::adapters::Discovery::PtoTests,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Subcommand)]

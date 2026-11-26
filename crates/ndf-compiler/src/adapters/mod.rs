@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use globset::{Glob, GlobSetBuilder};
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use ndf_core::graph::GraphBuilder;
 use ndf_core::identity::NodeId;
 use ndf_core::model::{Diagnostic, DiagnosticSeverity, Graph, ParseResult, SourceSpan};
@@ -68,7 +69,30 @@ pub fn adapter_for(path: &Path) -> Option<&'static dyn Adapter> {
     }
 }
 
+/// Sources a project does not declare in `roots` but a command may ask ndf to
+/// find. Discovery is never on by default: a build without it reads exactly
+/// the declared roots, so the index of a committed project does not depend on
+/// a flag that is not recorded in it.
+#[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Discovery {
+    /// PTO-SPEC's AVS tests: files under `tests/asl/` of the project root,
+    /// ending in `.asl`, that carry a `// PTO-TEST:` record. Fixtures,
+    /// canaries, and configuration elsewhere under `tests/` are not read.
+    PtoTests,
+}
+
+const PTO_TESTS_DIR: &str = "tests/asl";
+
 pub fn parse_project(manifest: &ProjectManifest) -> Result<Graph, CompilerError> {
+    parse_project_with(manifest, &[])
+}
+
+/// `parse_project`, also reading the sources `discovery` finds. A discovered
+/// file the declared roots already match is read once.
+pub fn parse_project_with(
+    manifest: &ProjectManifest,
+    discovery: &[Discovery],
+) -> Result<Graph, CompilerError> {
     let mut globs = GlobSetBuilder::new();
     for pattern in &manifest.roots {
         globs.add(Glob::new(pattern).map_err(|error| {
@@ -96,6 +120,9 @@ pub fn parse_project(manifest: &ProjectManifest) -> Result<Graph, CompilerError>
         if globs.is_match(relative) {
             paths.push(entry.path().to_path_buf());
         }
+    }
+    if discovery.contains(&Discovery::PtoTests) {
+        paths.extend(discover_pto_tests(&manifest.root, &globs)?);
     }
     paths.sort();
 
@@ -201,4 +228,39 @@ pub fn parse_project(manifest: &ProjectManifest) -> Result<Graph, CompilerError>
     } else {
         Ok(graph)
     }
+}
+
+/// The PTO test files under `tests/asl/` that the declared roots do not
+/// already match, in no particular order (the caller sorts).
+fn discover_pto_tests(root: &Path, declared: &GlobSet) -> Result<Vec<PathBuf>, CompilerError> {
+    let directory = root.join(PTO_TESTS_DIR);
+    if !directory.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in WalkDir::new(&directory) {
+        let entry = entry.map_err(|error| {
+            CompilerError::Contract(format!("failed to walk {}: {error}", directory.display()))
+        })?;
+        let path = entry.path();
+        if !entry.file_type().is_file()
+            || path.extension().and_then(|extension| extension.to_str()) != Some("asl")
+        {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(root)
+            .expect("walked path is under project root");
+        if declared.is_match(relative) {
+            continue;
+        }
+        let text = fs::read_to_string(path).map_err(|source| CompilerError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if pto_asl::test_record_line(&text).is_some() {
+            found.push(path.to_path_buf());
+        }
+    }
+    Ok(found)
 }

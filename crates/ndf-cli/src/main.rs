@@ -42,6 +42,7 @@ fn main() -> ExitCode {
         group,
         workflow,
         view,
+        discover,
     }) = &arguments.command
     {
         // The bare document on stdout: a diagram consumer parses it as is.
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
             run::group_by(*group),
             workflow.as_deref(),
             view.as_deref(),
+            &args::DiscoverSource::all(discover),
         ) {
             Ok((document, _)) => {
                 println!(

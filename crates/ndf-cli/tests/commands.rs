@@ -1197,3 +1197,71 @@ fn sidecar_mutations_round_trip_on_a_copy_of_the_fixture() {
     let (status, payload) = ndf(root, &["check", "--root", root.to_str().unwrap()]);
     assert_eq!(status, 0, "{payload}");
 }
+
+#[test]
+fn discover_pto_tests_adds_test_files_only_when_asked() {
+    let root = repository().join("tests/fixtures/pto-asl-tests");
+    let output = tempfile::tempdir().unwrap();
+
+    let (status, declared) = ndf(&root, &["check", "--root", "."]);
+    assert_envelope(status, &declared, "check");
+    let (status, discovered) = ndf(&root, &["check", "--root", ".", "--discover", "pto-tests"]);
+    assert_envelope(status, &discovered, "check");
+    assert_eq!(
+        discovered["data"]["node_count"].as_u64().unwrap(),
+        declared["data"]["node_count"].as_u64().unwrap() + 2
+    );
+
+    let index = output.path().join("graph.sqlite");
+    let (status, build) = ndf(
+        &root,
+        &[
+            "build",
+            "--root",
+            ".",
+            "--output",
+            index.to_str().unwrap(),
+            "--discover",
+            "pto-tests",
+        ],
+    );
+    assert_envelope(status, &build, "build");
+    let (status, tests) = ndf(
+        &root,
+        &[
+            "query",
+            "--index",
+            index.to_str().unwrap(),
+            "--expression",
+            "kind=test and attributes.test_kind=execution",
+        ],
+    );
+    assert_envelope(status, &tests, "query");
+    let ids = tests["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["ndf://pto-spec/PTO-AVS-TILE-WIDGET-EXEC-001"]);
+
+    let diagram = Command::new(assert_cmd::cargo::cargo_bin!("ndf"))
+        .args([
+            "diagram",
+            "ndf.yaml",
+            "--format",
+            "graph",
+            "--discover",
+            "pto-tests",
+        ])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(diagram.status.success());
+    let unknown = Command::new(assert_cmd::cargo::cargo_bin!("ndf"))
+        .args(["check", "--root", ".", "--discover", "everything"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!unknown.status.success(), "an unknown source is refused");
+}

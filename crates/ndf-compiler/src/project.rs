@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use ndf_core::model::Graph;
 
 use crate::CompilerError;
-use crate::adapters::parse_project;
+use crate::adapters::{Discovery, parse_project_with};
 use crate::dependencies::{DependencyGraph, load_dependency_graphs};
 use crate::manifest::{ProjectLock, ProjectManifest};
 use crate::rules::{ValidationPolicy, validate_project_graph};
@@ -35,9 +35,17 @@ pub struct LoadedProject {
 /// Parse and validate the project rooted at `root`, resolving its locked
 /// dependencies exactly as `ndf build` and `ndf check` do.
 pub fn load_project_graph(root: &Path) -> Result<(ProjectManifest, Graph), CompilerError> {
+    load_project_graph_with(root, &[])
+}
+
+/// `load_project_graph`, also reading the sources `discovery` finds.
+pub fn load_project_graph_with(
+    root: &Path,
+    discovery: &[Discovery],
+) -> Result<(ProjectManifest, Graph), CompilerError> {
     let manifest = ProjectManifest::load(&root.join("ndf.yaml"))?;
     let lock = ProjectLock::load(&root.join("ndf.lock"))?;
-    let loaded = load_with(root, manifest, lock)?;
+    let loaded = load_with(root, manifest, lock, discovery)?;
     Ok((loaded.manifest, loaded.graph))
 }
 
@@ -48,6 +56,14 @@ pub fn load_project_graph(root: &Path) -> Result<(ProjectManifest, Graph), Compi
 /// absent and is then read as empty. A project with dependencies is held to
 /// the lock exactly as `load_project_graph` holds it.
 pub fn load_project(root: &Path) -> Result<LoadedProject, CompilerError> {
+    load_project_with(root, &[])
+}
+
+/// `load_project`, also reading the sources `discovery` finds.
+pub fn load_project_with(
+    root: &Path,
+    discovery: &[Discovery],
+) -> Result<LoadedProject, CompilerError> {
     let manifest = ProjectManifest::load(&root.join("ndf.yaml"))?;
     let lock_path = root.join("ndf.lock");
     let lock = if manifest.dependencies.is_empty() && !lock_path.exists() {
@@ -58,16 +74,17 @@ pub fn load_project(root: &Path) -> Result<LoadedProject, CompilerError> {
     } else {
         ProjectLock::load(&lock_path)?
     };
-    load_with(root, manifest, lock)
+    load_with(root, manifest, lock, discovery)
 }
 
 fn load_with(
     root: &Path,
     manifest: ProjectManifest,
     lock: ProjectLock,
+    discovery: &[Discovery],
 ) -> Result<LoadedProject, CompilerError> {
     let dependencies = load_dependency_graphs(&manifest, &lock, root)?;
-    let parsed = parse_project(&manifest)?;
+    let parsed = parse_project_with(&manifest, discovery)?;
     let diagnostics = validate_project_graph(&parsed, &dependencies, &ValidationPolicy::default());
     Ok(LoadedProject {
         manifest,

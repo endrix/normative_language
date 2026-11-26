@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 
 use ndf_compiler::CompilerError;
+use ndf_compiler::adapters::Discovery;
 use ndf_compiler::dependencies::resolve_dependencies;
 use ndf_compiler::diagram::{GraphDocument, failure_document};
 use ndf_compiler::diff::semantic_diff;
@@ -11,7 +12,7 @@ use ndf_compiler::fix::{FixMode, markdown_paths, safe_fix};
 use ndf_compiler::id_allocator::allocate_id;
 use ndf_compiler::index::{BuildProvenance, NdfIndex, build_index};
 use ndf_compiler::manifest::{ProjectLock, ProjectManifest};
-use ndf_compiler::project::{load_project, load_project_graph};
+use ndf_compiler::project::{load_project_graph_with, load_project_with};
 use ndf_compiler::pto_impact::pto_release_impact;
 use ndf_compiler::query::{query_nodes, trace};
 use ndf_compiler::report::{CoveragePolicy, coverage};
@@ -21,7 +22,8 @@ use ndf_core::version::{FORMAT_VERSION, IR_VERSION, TOOL_VERSION};
 use serde_json::{Value, json};
 
 use crate::args::{
-    Arguments, Command, DiagramFormat, DiagramGroup, IdCommand, ImpactCommand, ReportCommand,
+    Arguments, Command, DiagramFormat, DiagramGroup, DiscoverSource, IdCommand, ImpactCommand,
+    ReportCommand,
 };
 use crate::envelope::Envelope;
 
@@ -31,8 +33,9 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
             root,
             output,
             format: _,
+            discover,
         }) => {
-            let (manifest, graph) = project_graph(&root)?;
+            let (manifest, graph) = project_graph(&root, &DiscoverSource::all(&discover))?;
             let build = build_index(&graph, &output, &provenance(&root, &manifest))?;
             Envelope::checked(
                 "build",
@@ -47,8 +50,12 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
             )
             .map_err(Into::into)
         }
-        Some(Command::Check { root, format: _ }) => {
-            let (_, graph) = project_graph(&root)?;
+        Some(Command::Check {
+            root,
+            format: _,
+            discover,
+        }) => {
+            let (_, graph) = project_graph(&root, &DiscoverSource::all(&discover))?;
             Envelope::checked(
                 "check",
                 !has_errors(&graph),
@@ -212,17 +219,31 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
             group,
             workflow,
             view,
+            discover,
         }) => {
             debug_assert_eq!(
                 format,
                 DiagramFormat::Json,
                 "graph output is printed by main"
             );
-            let (document, ok) =
-                diagram_document(&file, group_by(group), workflow.as_deref(), view.as_deref())?;
+            let (document, ok) = diagram_document(
+                &file,
+                group_by(group),
+                workflow.as_deref(),
+                view.as_deref(),
+                &DiscoverSource::all(&discover),
+            )?;
             Envelope::checked("diagram", ok, document, Vec::new()).map_err(Into::into)
         }
         None => Err(CompilerError::Contract("a command is required".to_owned())),
+    }
+}
+
+pub fn group_by(group: DiagramGroup) -> ndf_compiler::diagram::GroupBy {
+    match group {
+        DiagramGroup::None => ndf_compiler::diagram::GroupBy::None,
+        DiagramGroup::Refinement => ndf_compiler::diagram::GroupBy::Refinement,
+        DiagramGroup::Domain => ndf_compiler::diagram::GroupBy::Domain,
     }
 }
 
@@ -232,19 +253,15 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
 /// carrying the reason, so a diagram consumer shows the message where the
 /// diagram would be. A file that is in no NDF project at all is the one hard
 /// error.
-pub fn group_by(group: DiagramGroup) -> ndf_compiler::diagram::GroupBy {
-    match group {
-        DiagramGroup::None => ndf_compiler::diagram::GroupBy::None,
-        DiagramGroup::Refinement => ndf_compiler::diagram::GroupBy::Refinement,
-        DiagramGroup::Domain => ndf_compiler::diagram::GroupBy::Domain,
-    }
-}
-
+///
+/// `discovery` names sources the project does not declare that are read as
+/// well (`--discover`); empty, the project is exactly its declared roots.
 pub fn diagram_document(
     file: &Path,
     group: ndf_compiler::diagram::GroupBy,
     workflow: Option<&str>,
     view: Option<&str>,
+    discovery: &[Discovery],
 ) -> Result<(GraphDocument, bool), CompilerError> {
     // The project's files are matched against the file by absolute path; a
     // relative one (`asl/x.asl`, run from the project root) would find none.
@@ -256,7 +273,7 @@ pub fn diagram_document(
             file.display()
         ))
     })?;
-    let loaded = match load_project(&root) {
+    let loaded = match load_project_with(&root, discovery) {
         Ok(loaded) => loaded,
         Err(error) => return Ok((failure_document(file, error.to_string()), false)),
     };
@@ -278,8 +295,11 @@ pub fn diagram_document(
     Ok((document, clean))
 }
 
-fn project_graph(root: &Path) -> Result<(ProjectManifest, Graph), CompilerError> {
-    load_project_graph(root)
+fn project_graph(
+    root: &Path,
+    discovery: &[Discovery],
+) -> Result<(ProjectManifest, Graph), CompilerError> {
+    load_project_graph_with(root, discovery)
 }
 
 fn provenance(root: &Path, manifest: &ProjectManifest) -> BuildProvenance {

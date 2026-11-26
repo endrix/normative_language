@@ -501,12 +501,15 @@ lock 校验已检出的依赖，禁止获取未锁定分支。脏的本地覆盖
 kind/refinement，把 ASL `layer` 映射为 domain，把 ASL 生命周期映射为
 规范 status。adapter 映射不得改变 PTO-SPEC ASL 的权威性。
 
-PTO adapter 在不改变 ASL 语义的前提下暴露四类分型身份：ASL unit 是
+PTO adapter 在不改变 ASL 语义的前提下暴露五类分型身份：ASL unit 是
 `source` 节点，架构状态族是 `architecture` 节点，指令是 `definition`
-节点，NDF region 保留其映射后的 contract kind。指令通过 `defined-in`
-连接到 unit；状态通过 `defined-in` 连接到同文件 unit，并由反向
-`owns-state` 边表示所有关系。消费者必须指向指令、状态或 contract
-身份，不能把 unit provenance 节点作为符合性目标。
+节点，NDF region 保留其映射后的 contract kind，AVS 测试记录
+（`PTO-TEST`）是 `test` 节点，并以 `verifies` 边指向其列出的每个身份。
+指令通过 `defined-in` 连接到 unit；状态通过 `defined-in` 连接到同文件
+unit，并由反向 `owns-state` 边表示所有关系。消费者必须指向指令、状态或
+contract 身份，不能把 unit provenance 节点作为符合性目标。测试文件在项目
+roots 包含它们时读取，或在显式使用 `--discover pto-tests` 时读取；带该
+标志构建的索引不是发布输入。
 
 PTO 状态记录严格采用以下创作形态：
 
