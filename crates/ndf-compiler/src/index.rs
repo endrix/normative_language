@@ -345,6 +345,17 @@ impl NdfIndex {
         })
     }
 
+    /// Every `verifies` edge as (target, source, evidence kind): the source's
+    /// `test_kind` attribute when it has one, otherwise its node kind.
+    pub(crate) fn verifiers(&self) -> Result<Vec<(String, String, String)>, CompilerError> {
+        let mut statement = self.connection.prepare(
+            "SELECT e.target_uri, e.source_uri, COALESCE(a.value, n.kind, 'unknown') FROM edges e LEFT JOIN nodes n ON n.uri = e.source_uri LEFT JOIN node_attrs a ON a.node_uri = e.source_uri AND a.key = 'test_kind' WHERE e.edge_type = 'verifies' ORDER BY e.target_uri, e.source_uri",
+        )?;
+        Ok(statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
     fn uri_query<const N: usize>(
         &self,
         sql: &str,

@@ -546,13 +546,22 @@ PTO 状态记录严格采用以下创作形态：
 | `ndf show ID` | 显示一个规范索引节点 |
 | `ndf trace ID` | 打印某条款的精化/依赖子树 |
 | `ndf query` | 按规范字段与 `attributes.<key>` 值过滤索引节点 |
-| `ndf report coverage` | L1→验证覆盖率、TBD 与开放项普查 |
+| `ndf report coverage` | 某一总体的验证覆盖率（默认为 active 的 L1 MUST requirement）、TBD 与开放项普查 |
 | `ndf report dependencies` | 从 `ndf.lock` 解析并报告精确兼容性元组 |
 | `ndf diff BEFORE AFTER` | 物化基线之间的语义变更日志 |
 | `ndf impact pto-release` | 为符合性消费者分类锁定的 PTO 变更 |
 | `ndf export` | 导出确定性 NDF JSON，供评审、RAG 和仪表盘使用 |
 | `ndf id allocate PREFIX` | 分配下一个本地 ID；合并时的重复检查仍是最终权威 |
 | `ndf fix` | 应用或检查仅格式与生成导航相关的安全修复 |
+
+覆盖率总体是预期须被验证的条款集合。项目可以在 `ndf.yaml` 中以
+`policies.coverage.population` 声明自己的总体：一个非空的 `ndf query`
+表达式列表，其并集即为总体。`ndf report coverage --manifest ndf.yaml`
+读取它；`policies.coverage` 下出现其他键时报告失败。`--policy
+pto-executable` 改用内置的 PTO-SPEC 总体（指令 definition 与 model）。
+`--evidence` 增加 `population`，并为每个已验证条款增加 `verified_by`：
+验证它的节点及其证据类别（测试的 `test_kind`，否则为节点 kind）。不使用
+这些选项时报告保持不变。
 
 规范状态仍是纯文件，不需要服务器。SQLite 是可重建的本地查询索引，绝非
 创作权威。`publish`、`ingest`、条款历史和 option-space 命令仍是规划中

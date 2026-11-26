@@ -4,8 +4,9 @@
 same day: tests reach the index through an opt-in **discovery switch**
 (section 2a), so pto-spec needs no change at any phase.
 
-**Progress (2026-11-26):** phases 0 and 1 are done on `feat/pto-evidence`
-(not committed). Details in "Phase 0–1 outcome" at the end.
+**Progress (2026-11-26):** phases 0 and 1 are done on `feat/pto-evidence`, and
+so is phase 2 in normative_language. Its ndf-ide task (2.3) waits for your go
+ahead. Details in the outcome sections at the end.
 
 **Goal:** ndf-ide shows, for a PTO-SPEC clause, which tests verify it, of
 which kind, and which decisions (ADRs) changed it. Its coverage view then
@@ -159,8 +160,13 @@ pto-spec. ndf therefore finds the tests itself, but only when asked.
 | **D3** | `affected_units` names unit (`source`) nodes. The NDF spec says "Consumers MUST target instruction, state, or contract identities, not unit provenance nodes." Should those edges be allowed? | **Allow `affects` from a decision to a unit.** The ADR names the unit, and the spec rule is about conforming downstream projects. Alternatives: expand each unit into its instructions and contracts (larger, and guesses intent), or drop unit targets. |
 | **D4** | The coverage report gains new fields for Markdown projects too (additive). Is that acceptable? | **Yes.** The alternative is to put the new fields behind `--evidence` so Markdown output stays byte-identical. |
 
-**Taken so far (2026-11-26, when you said "start it"):** D1 as recommended,
-since phase 1 needs it. D2–D4 stay open until phases 2 and 4.
+**Taken so far (2026-11-26):**
+- **D1** as recommended, when you said "start it", since phase 1 needs it.
+- **D4** the conservative way, when you said "commit and continue" without
+  choosing: the new fields need `--evidence`, so a plain `ndf report coverage`
+  stays byte-identical and the parity allowlist stays empty. Showing them
+  always would be a one-line change if you prefer the recommendation.
+- **D2 and D3** stay open until phase 4.
 
 Two smaller defaults, which you can overrule while reading:
 - **A test's own unit** (`source`) is recorded as an attribute, not an edge.
@@ -243,7 +249,7 @@ working coverage on PTO-SPEC; the rest builds on them.
 
 ### Phase 2 — Coverage that follows the project's rule (normative_language, ndf-ide)
 
-- [ ] **2.1** `report.rs` / `index.rs`: read an optional
+- [x] **2.1** `report.rs` / `index.rs`: read an optional
       `policies.coverage.population` from `ndf.yaml`. It is a list of `ndf
       query` expressions whose union is the population. (`policies` is already
       a free-form mapping in format 0.2, so this is no manifest change.)
@@ -256,7 +262,7 @@ working coverage on PTO-SPEC; the rest builds on them.
         population (`kind=definition and attributes.pto_entity=instruction`
         plus `kind=model`). This is what ndf-ide uses with the discovery
         switch, since pto-spec's `ndf.yaml` declares no policy.
-- [ ] **2.2** Add two fields to the report, additively:
+- [x] **2.2** Add two fields to the report, additively:
       - `population`: the URIs considered;
       - `verified_by`: for each covered URI, a list of `{by, kind}`, where
         `kind` is the test's `test_kind` or else the verifying node's kind.
@@ -270,7 +276,7 @@ working coverage on PTO-SPEC; the rest builds on them.
       - pass `--manifest`;
       - show the evidence kinds in the clause's coverage message, for example
         "verified: 3 execution, 1 fault".
-- [ ] **2.4** Tests:
+- [ ] **2.4** Tests (normative_language side done):
       - a policy fixture in normative_language;
       - in ndf-ide, `test/coverage.test.ts` keeps its picorv32 report fixture
         unchanged and gains a PTO case.
@@ -476,3 +482,55 @@ allowlist starts empty and gains entries only for the phase 2 report fields
   --workspace --all-features --locked` and the release build all pass.
 - **Not run:** ndf-ide's `npm test`. ndf-ide is untouched; its smoke example is
   in the parity corpus.
+
+## Phase 2 outcome (2026-11-26)
+
+**What was built (normative_language only)**
+- **`report.rs`:** a `CoveragePolicy` gains an optional population, read in
+  one of three ways:
+  - from a manifest's `policies.coverage.population` (`from_manifest`);
+  - by name (`named("pto-executable")`);
+  - or the default.
+
+  `coverage(index, policy, evidence)` adds `population` and `verified_by` only
+  when `evidence` is true.
+- **`index.rs`:** one query lists every `verifies` edge with its evidence
+  kind: the source's `test_kind`, otherwise its node kind.
+- **CLI:** `ndf report coverage` gains `--manifest <ndf.yaml>`, `--policy
+  pto-executable` and `--evidence`. `--manifest` and `--policy` conflict.
+- **Tests:** `crates/ndf-compiler/tests/report.rs` (4 tests on a hand-built
+  index) and one CLI test on `tests/fixtures/pto-asl-tests`.
+- **Documentation:** the command table and a paragraph on the population in
+  both language versions of the spec, and a paragraph in
+  `docs/adapters/pto-asl.md`.
+
+**Where this departs from the plan above**
+- **D4 is opt-in.** The fields appear only with `--evidence`; see section 3.
+- **An invalid expression fails the report.** The answer is `ok: false` with
+  a message naming the expression, rather than a diagnostic, so a broken
+  policy can't produce a report. An unknown key under `policies.coverage`
+  fails the same way, and so do an empty list or a non-string entry.
+- **Relative manifest paths:** `ProjectManifest::load` can't take a bare file
+  name, because the empty parent path doesn't canonicalize. The CLI makes the
+  path absolute first. `manifest.rs` itself is unchanged.
+
+**Results**
+- **Plain report unchanged:** without options it is still byte-identical,
+  with 663 parity outputs and 0 differ. picorv32 with `--manifest ndf.yaml`
+  (`policies: {}`) also gives the baseline report byte for byte.
+- **pto-spec:** built with `--discover pto-tests` and reported with
+  `--policy pto-executable --evidence`:
+  - population 677 (671 instructions, 6 models), 0 unverified;
+  - 677 entries in `verified_by`, the largest being 34 tests on
+    `PTO-INST-BLOCK-B-IOT`;
+  - evidence kinds: 1,300 execution, 569 boundary, 556 decode-positive,
+    495 fault, 128 static-invariant, 75 state-transition, 7 atomicity,
+    4 decode-negative and 4 ordering.
+
+  This agrees with `spec/evidence/release-traceability-readiness.json`:
+  677 executable requirements, 0 uncovered and 4,548 tests.
+- **Gates:** fmt, clippy `-D warnings`, 146 workspace tests and the release
+  build all pass.
+
+**Still to do in phase 2:** task 2.3 and the ndf-ide half of 2.4, in ndf-ide on
+a branch, once you approve touching it.

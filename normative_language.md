@@ -554,7 +554,7 @@ Deliberately small; each piece is straightforward engineering:
 | `ndf show ID` | Show one canonical indexed node |
 | `ndf trace ID` | Print refinement/dependency subtree for a clause |
 | `ndf query` | Filter indexed nodes by canonical fields and `attributes.<key>` values |
-| `ndf report coverage` | L1→verification coverage, TBD census, and open-item census |
+| `ndf report coverage` | Verification coverage of a population (by default the active L1 MUST requirements), TBD census, and open-item census |
 | `ndf report dependencies` | Resolve and report the exact compatibility tuple from `ndf.lock` |
 | `ndf diff BEFORE AFTER` | Semantic changelog between materialized baselines |
 | `ndf impact pto-release` | Classify locked PTO changes for conforming consumers |
@@ -562,6 +562,17 @@ Deliberately small; each piece is straightforward engineering:
 | `ndf diagram FILE` | Emit one unit as a diagram graph document for an IDE consumer: a document, the project (`ndf.yaml`), or a named unit (`--workflow`) and its trace along one edge type (`--view`) |
 | `ndf id allocate PREFIX` | Allocate the next local ID; merge-time duplicate checking remains authoritative |
 | `ndf fix` | Apply or check formatting-only and generated-navigation fixes |
+
+The coverage population is the set of clauses something is expected to
+verify. A project MAY declare its own as `policies.coverage.population` in
+`ndf.yaml`: a non-empty list of `ndf query` expressions whose union is the
+population. `ndf report coverage --manifest ndf.yaml` reads it, and any other
+key under `policies.coverage` fails the report. `--policy pto-executable`
+selects the built-in PTO-SPEC population (instruction definitions and models)
+instead. `--evidence` adds `population` and, for each verified clause,
+`verified_by`: the verifying nodes, each with its evidence kind (a test's
+`test_kind`, otherwise its node kind). Without these options the report is
+unchanged.
 
 Authored state remains plain files and no server is required. SQLite is a
 rebuildable local query index, never an authored authority. `publish`,

@@ -109,6 +109,14 @@ under `tests/` (fixtures, canaries, configuration) is read. Without the flag a
 build reads exactly the declared roots; an index built with it is a
 convenience for tools such as an IDE and is not a release input.
 
+PTO-SPEC calls an instruction or a model executable and requires a test for
+each. `ndf report coverage --policy pto-executable` reports that population:
+`kind=definition and attributes.pto_entity=instruction`, plus `kind=model`.
+With `--evidence` it lists each one's tests by `test_kind`. On an index built
+with `--discover pto-tests` this matches PTO-SPEC's own
+`release-traceability-readiness.json` (677 executable, 0 uncovered at
+`a89a53d48`).
+
 ## Diagnostics
 
 | Code | Failure |

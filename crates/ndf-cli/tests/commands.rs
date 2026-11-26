@@ -6,7 +6,7 @@ use std::process::Command;
 use ndf_compiler::index::{BuildProvenance, build_index};
 use ndf_core::identity::NodeId;
 use ndf_core::model::{Edge, Graph, LifecycleStatus, Node, NodeKind, SourceSpan};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -1264,4 +1264,155 @@ fn discover_pto_tests_adds_test_files_only_when_asked() {
         .output()
         .unwrap();
     assert!(!unknown.status.success(), "an unknown source is refused");
+}
+
+#[test]
+fn report_coverage_takes_a_population_and_adds_evidence_only_when_asked() {
+    let root = repository().join("tests/fixtures/pto-asl-tests");
+    let output = tempfile::tempdir().unwrap();
+    let index = output.path().join("graph.sqlite");
+    let index = index.to_str().unwrap();
+    let (status, build) = ndf(
+        &root,
+        &[
+            "build",
+            "--root",
+            ".",
+            "--output",
+            index,
+            "--discover",
+            "pto-tests",
+        ],
+    );
+    assert_envelope(status, &build, "build");
+
+    let (status, plain) = ndf(&root, &["report", "coverage", "--index", index]);
+    assert_envelope(status, &plain, "report coverage");
+    let keys = |answer: &Value| {
+        answer["data"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&plain), ["open_items", "tbd", "unverified"]);
+
+    let policy = output.path().join("ndf.yaml");
+    fs::write(
+        &policy,
+        fs::read_to_string(root.join("ndf.yaml")).unwrap().replace(
+            "policies: {}",
+            "policies:\n  coverage:\n    population:\n      - kind=requirement and refinement=L1",
+        ),
+    )
+    .unwrap();
+    let policy = policy.to_str().unwrap();
+    let (status, evidence) = ndf(
+        &root,
+        &[
+            "report",
+            "coverage",
+            "--index",
+            index,
+            "--manifest",
+            policy,
+            "--evidence",
+        ],
+    );
+    assert_envelope(status, &evidence, "report coverage");
+    assert_eq!(
+        keys(&evidence),
+        [
+            "open_items",
+            "population",
+            "tbd",
+            "unverified",
+            "verified_by"
+        ]
+    );
+    assert_eq!(
+        evidence["data"]["population"],
+        json!(["ndf://pto-spec/PTO-TILE-WIDGET-CONTRACT-001"])
+    );
+    assert_eq!(evidence["data"]["unverified"], json!([]));
+    assert_eq!(
+        evidence["data"]["verified_by"],
+        json!({"ndf://pto-spec/PTO-TILE-WIDGET-CONTRACT-001": [
+            {"by": "ndf://pto-spec/PTO-AVS-TILE-WIDGET-EXEC-001", "kind": "execution"}
+        ]})
+    );
+
+    // A manifest named relative to the working directory.
+    let (status, relative) = ndf(
+        output.path(),
+        &[
+            "report",
+            "coverage",
+            "--index",
+            index,
+            "--manifest",
+            "ndf.yaml",
+            "--evidence",
+        ],
+    );
+    assert_envelope(status, &relative, "report coverage");
+    assert_eq!(relative["data"], evidence["data"]);
+
+    let (status, named) = ndf(
+        &root,
+        &[
+            "report",
+            "coverage",
+            "--index",
+            index,
+            "--policy",
+            "pto-executable",
+            "--evidence",
+        ],
+    );
+    assert_envelope(status, &named, "report coverage");
+    assert_eq!(named["data"]["population"], json!([]));
+
+    let both = Command::new(assert_cmd::cargo::cargo_bin!("ndf"))
+        .args([
+            "report",
+            "coverage",
+            "--index",
+            index,
+            "--manifest",
+            policy,
+            "--policy",
+            "pto-executable",
+        ])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        !both.status.success(),
+        "a manifest and a named policy conflict"
+    );
+
+    let invalid = output.path().join("invalid.yaml");
+    fs::write(
+        &invalid,
+        fs::read_to_string(root.join("ndf.yaml")).unwrap().replace(
+            "policies: {}",
+            "policies:\n  coverage:\n    population: [colour=red]",
+        ),
+    )
+    .unwrap();
+    let (status, refused) = ndf(
+        &root,
+        &[
+            "report",
+            "coverage",
+            "--index",
+            index,
+            "--manifest",
+            invalid.to_str().unwrap(),
+        ],
+    );
+    assert_ne!(status, 0);
+    assert_eq!(refused["ok"], false);
 }

@@ -104,11 +104,27 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
                 .map_err(Into::into)
         }
         Some(Command::Report { command }) => match command {
-            ReportCommand::Coverage { index, format: _ } => {
+            ReportCommand::Coverage {
+                index,
+                format: _,
+                manifest,
+                policy,
+                evidence,
+            } => {
+                let policy = match (manifest, policy) {
+                    (Some(manifest), _) => {
+                        // A bare file name has an empty parent, which the
+                        // manifest's root cannot be resolved from.
+                        let manifest = std::path::absolute(&manifest).unwrap_or(manifest);
+                        CoveragePolicy::from_manifest(&ProjectManifest::load(&manifest)?)?
+                    }
+                    (None, Some(name)) => CoveragePolicy::named(name.name())?,
+                    (None, None) => CoveragePolicy::default(),
+                };
                 let index = NdfIndex::open(&index)?;
                 Envelope::success(
                     "report coverage",
-                    coverage(&index, &CoveragePolicy::default())?,
+                    coverage(&index, &policy, evidence)?,
                     Vec::new(),
                 )
                 .map_err(Into::into)

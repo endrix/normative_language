@@ -180,6 +180,16 @@ pub enum ReportCommand {
         index: PathBuf,
         #[arg(long, value_enum, default_value_t = JsonFormat::Json)]
         format: JsonFormat,
+        /// Read the population from this manifest's `policies.coverage`
+        /// (the default population when it declares none).
+        #[arg(long, conflicts_with = "policy")]
+        manifest: Option<PathBuf>,
+        /// A built-in population instead of the default one.
+        #[arg(long, value_enum)]
+        policy: Option<CoveragePolicyName>,
+        /// Add `population` and `verified_by` to the report.
+        #[arg(long)]
+        evidence: bool,
     },
     Dependencies {
         #[arg(long)]
@@ -187,6 +197,22 @@ pub enum ReportCommand {
         #[arg(long, value_enum, default_value_t = JsonFormat::Json)]
         format: JsonFormat,
     },
+}
+
+/// Built-in coverage populations (`ndf report coverage --policy`).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
+pub enum CoveragePolicyName {
+    /// PTO-SPEC's readiness rule: every instruction definition and every model.
+    #[value(name = "pto-executable")]
+    PtoExecutable,
+}
+
+impl CoveragePolicyName {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PtoExecutable => "pto-executable",
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
