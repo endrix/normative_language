@@ -179,7 +179,9 @@ pub fn resolve_dependencies(
                 dependency.revision
             )));
         }
-        let status = git(&path, &["status", "--porcelain"])?;
+        // Without the optional lock: git status may otherwise refresh the
+        // checkout's index, which writes into a dependency NDF only reads.
+        let status = git(&path, &["--no-optional-locks", "status", "--porcelain"])?;
         if !status.status.success() {
             return Err(contract(format!(
                 "NDF-DEP-001: dependency is not a Git checkout: {project}"
