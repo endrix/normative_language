@@ -1790,3 +1790,72 @@ fn build_at_a_revision_refuses_what_is_not_one() {
         );
     }
 }
+
+#[test]
+fn diff_of_two_revisions_sees_a_units_code_change_and_not_its_reformatting() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("spec");
+    repository_at(&root);
+    fs::write(
+        root.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: pto-spec\nroots: ['*.asl']\nid_prefixes: [PTO]\ndomains: [architecture, state]\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    let unit = root.join("counter.asl");
+    let first = "// PTO-UNIT: {\"id\":\"PTO-ARCH-COUNTER\",\"surface\":\"arch\",\"classification\":[\"test\"],\"depends_on\":[]}\n// The counter's next value.\npure func CounterNext(value: integer) => integer\nbegin\n    return value + 1;\nend;\n";
+    let revisions = [
+        first.to_owned(),
+        // The code changes.
+        first.replace("value + 1", "value + 2"),
+        // Only a comment and the layout change.
+        first
+            .replace("value + 1", "value + 2")
+            .replace("The counter's next value.", "The next value, two on.")
+            .replace("=> integer\nbegin", "\n    => integer\nbegin"),
+    ];
+    for (number, text) in revisions.iter().enumerate() {
+        fs::write(&unit, text).unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", &format!("revision {number}")]);
+    }
+    let root_argument = root.to_string_lossy().into_owned();
+    let index = |revision: &str| {
+        let output = directory
+            .path()
+            .join(format!("{}.sqlite", revision.replace('~', "-")))
+            .to_string_lossy()
+            .into_owned();
+        build_data(
+            &root,
+            &[
+                "build",
+                "--root",
+                &root_argument,
+                "--revision",
+                revision,
+                "--output",
+                &output,
+            ],
+        );
+        output
+    };
+    let (first, second, third) = (index("HEAD~2"), index("HEAD~1"), index("HEAD"));
+    let changes = |before: &str, after: &str| {
+        let (status, payload) = ndf(&root, &["diff", before, after]);
+        assert_eq!(status, 0, "{payload}");
+        payload["data"].clone()
+    };
+
+    let code = changes(&first, &second);
+    assert_eq!(code["modified"], json!(["ndf://pto-spec/PTO-ARCH-COUNTER"]));
+    assert_eq!(code["added"], json!([]));
+    let layout = changes(&second, &third);
+    for field in ["added", "removed", "modified", "moved", "superseded"] {
+        assert_eq!(layout[field], json!([]), "{field}: {layout}");
+    }
+}

@@ -8,9 +8,14 @@ use ndf_core::model::{
     SourceSpan,
 };
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::CompilerError;
 use crate::manifest::ProjectManifest;
+
+/// The unit attribute that fingerprints its file's content (see
+/// [`asl_digest`]).
+pub const ASL_DIGEST: &str = "asl_digest";
 
 const METADATA_PREFIX: &str = "// ndf: ";
 const UNIT_PREFIX: &str = "// PTO-UNIT: ";
@@ -77,6 +82,7 @@ pub fn parse_pto_asl_text(
     let mut synthetic_decoder_emitted = false;
     let mut file_unit_id = None;
     let variables = declared_variables(text);
+    let digest = asl_digest(text);
     let mut state_sources = BTreeMap::new();
     let mut state_members = BTreeSet::new();
     // A test file is read for its PTO-TEST record; a PTO-UNIT beside it is
@@ -178,13 +184,15 @@ pub fn parse_pto_asl_text(
             } else {
                 None
             };
-            let unit = match unit_node(&metadata, &path, line_number, project)? {
+            let mut unit = match unit_node(&metadata, &path, line_number, project)? {
                 Ok(node) => node,
                 Err(diagnostic) => {
                     diagnostics.push(diagnostic);
                     continue;
                 }
             };
+            unit.attributes
+                .insert(ASL_DIGEST.to_owned(), digest.clone());
             if let Some(existing_source) = unit_sources.get(&unit.id).cloned() {
                 diagnostics.push(Diagnostic {
                     code: "NDF-ASL-006".to_owned(),
@@ -1175,6 +1183,96 @@ pub struct AslDeclaration {
 /// The declarations an ASL file makes at its top level, in file order: the
 /// ones written from the first column, after their `pure`, `readonly`,
 /// `impure`, `noreturn` or `impdef` qualifiers.
+/// The fingerprint of an ASL unit's content, so a change to its code is a
+/// change to its node (`ndf diff`): SHA-256, in hexadecimal, of
+/// - its ASL code, comments taken out, and
+/// - its machine records, the `// PTO-<NAME>: {...}` JSON lines, in file
+///   order, but `PTO-REVIEW`, which says who reviewed it and how, not what
+///   it does,
+///
+/// each compacted: whitespace outside string literals is dropped, but for
+/// one space between two word characters, so a reformatting is not a change
+/// and `a b` is not `ab`. Prose comments, the `DOC-` and `NDF-` markers, the
+/// clauses' text (compared as their own bodies) and annotations such as
+/// `// PTO-REQ-...: prose` are left out.
+pub fn asl_digest(text: &str) -> String {
+    let mut content = String::new();
+    compact(text, true, &mut content);
+    for line in text.lines() {
+        let Some(record) = line.trim_start().strip_prefix("// PTO-") else {
+            continue;
+        };
+        let Some((name, json)) = record.split_once(": ") else {
+            continue;
+        };
+        let machine = !name.is_empty()
+            && name.chars().all(|character| {
+                character.is_ascii_uppercase() || character.is_ascii_digit() || character == '-'
+            });
+        if machine && name != "REVIEW" && json.trim_start().starts_with('{') {
+            content.push_str("\nPTO-");
+            content.push_str(name);
+            content.push(':');
+            compact(json, false, &mut content);
+        }
+    }
+    Sha256::digest(content.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Append `text` to `out` compacted (see [`asl_digest`]), its `//` and
+/// `/* */` comments taken out when `code`. String literals are kept as they
+/// are, escapes included.
+fn compact(text: &str, code: bool, out: &mut String) {
+    let word = |character: char| character.is_alphanumeric() || character == '_';
+    let mut gap = false;
+    let push = |character: char, gap: &mut bool, out: &mut String| {
+        if *gap && out.chars().next_back().is_some_and(word) && word(character) {
+            out.push(' ');
+        }
+        *gap = false;
+        out.push(character);
+    };
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '/' if code && characters.peek() == Some(&'/') => {
+                while characters.next_if(|next| *next != '\n').is_some() {}
+                gap = true;
+            }
+            '/' if code && characters.peek() == Some(&'*') => {
+                characters.next();
+                let mut previous = '\0';
+                for next in characters.by_ref() {
+                    if previous == '*' && next == '/' {
+                        break;
+                    }
+                    previous = next;
+                }
+                gap = true;
+            }
+            '"' => {
+                push('"', &mut gap, out);
+                let mut escaped = false;
+                for next in characters.by_ref() {
+                    out.push(next);
+                    if escaped {
+                        escaped = false;
+                    } else if next == '\\' {
+                        escaped = true;
+                    } else if next == '"' {
+                        break;
+                    }
+                }
+            }
+            character if character.is_whitespace() => gap = true,
+            character => push(character, &mut gap, out),
+        }
+    }
+}
+
 pub fn asl_declarations(text: &str) -> Vec<AslDeclaration> {
     const KEYWORDS: &[&str] = &["func", "type", "var", "constant", "config"];
     const QUALIFIERS: &[&str] = &["pure", "readonly", "impure", "noreturn", "impdef"];

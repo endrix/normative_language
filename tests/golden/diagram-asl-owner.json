@@ -110,6 +110,10 @@
                   "value": "pto-spec"
                 },
                 {
+                  "name": "asl_digest",
+                  "value": "38773c483177b9cf3f1c9bc6b829c35efb48bfa5a165057bed5640829dbc1ecc"
+                },
+                {
                   "name": "classification",
                   "value": "test"
                 },
@@ -147,6 +151,10 @@
               "value": "pto-spec"
             },
             {
+              "label": "asl_digest",
+              "value": "38773c483177b9cf3f1c9bc6b829c35efb48bfa5a165057bed5640829dbc1ecc"
+            },
+            {
               "label": "classification",
               "value": "test"
             },
@@ -176,6 +184,7 @@
           ],
           "ndf": {
             "attributes": {
+              "asl_digest": "38773c483177b9cf3f1c9bc6b829c35efb48bfa5a165057bed5640829dbc1ecc",
               "classification": "test",
               "pto_entity": "unit",
               "surface": "arch"
@@ -390,6 +399,10 @@
                   "value": "pto-spec"
                 },
                 {
+                  "name": "asl_digest",
+                  "value": "d5ac7e68734f74a64d118862d71ebcaaa1e088fa895847e535652b233dc41b39"
+                },
+                {
                   "name": "classification",
                   "value": "test"
                 },
@@ -428,6 +441,10 @@
               "value": "pto-spec"
             },
             {
+              "label": "asl_digest",
+              "value": "d5ac7e68734f74a64d118862d71ebcaaa1e088fa895847e535652b233dc41b39"
+            },
+            {
               "label": "classification",
               "value": "test"
             },
@@ -462,6 +479,7 @@
           "instanceName": "dependency",
           "ndf": {
             "attributes": {
+              "asl_digest": "d5ac7e68734f74a64d118862d71ebcaaa1e088fa895847e535652b233dc41b39",
               "classification": "test",
               "pto_entity": "unit",
               "surface": "arch"

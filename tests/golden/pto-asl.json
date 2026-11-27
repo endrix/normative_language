@@ -105,6 +105,7 @@
       },
       {
         "attributes": {
+          "asl_digest": "ca555e6dbc7cda09b22f6c0ee6971a1604c84cae1b11b37e267ce29072cd662d",
           "classification": "memory-and-data-movement/regular",
           "mnemonic": "TLOAD",
           "pto_entity": "unit",
@@ -484,6 +485,7 @@
     "nodes": [
       {
         "attributes": {
+          "asl_digest": "0da4b7e061bf89374522ca4ef9e0865fef10fee20043a514d776c29138c36f13",
           "classification": "state/owner",
           "pto_entity": "unit",
           "surface": "arch"
@@ -631,6 +633,7 @@
     "nodes": [
       {
         "attributes": {
+          "asl_digest": "93f8adfc790668ded165d17d3e40f370f26077409cb2445f2b9aaf333c1ceb85",
           "classification": "programming-model",
           "pto_entity": "unit",
           "surface": "arch"

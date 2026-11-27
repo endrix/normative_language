@@ -37,6 +37,30 @@ virtual name `generated:decoders`, which maps to
 `PTO-SYNTHETIC-GENERATED-DECODERS`. Unit dependencies produce `depends-on`
 edges and are resolved after the complete project has been parsed.
 
+### Content fingerprint
+
+A unit carries `asl_digest`, a fingerprint of its file, so that `ndf diff`
+sees a change of its code: a unit node has no body, and the diff compares no
+other attribute. The value is the SHA-256, in hexadecimal, of:
+
+- the file's ASL code with its `//` and `/* */` comments taken out;
+- its machine records, the `// PTO-<NAME>: {...}` JSON lines in file order
+  (`PTO-UNIT`, `PTO-INSTRUCTION`, `PTO-STATE`, `PTO-TILEOP-MACRO`, ...), but
+  `PTO-REVIEW`, which records who reviewed the unit and how, not what it
+  does.
+
+Both are compacted: whitespace outside string literals is dropped, but for
+one space between two word characters, so a reformatting is not a change and
+`a b` stays distinct from `ab`. Prose comments, the `DOC-` and `NDF-`
+markers, annotations such as `// PTO-REQ-...: prose`, and the clauses' text
+(compared as the clauses' own bodies) do not count.
+
+`ndf diff` reports a unit as modified when both indexes carry its fingerprint
+and the two differ; a node without one, any Markdown node or one from an index
+an older `ndf` built, is compared by its fields as before. PTO release impact
+ignores the fingerprint: whether a change of a unit's code bears on a
+conforming consumer is not decided by this adapter.
+
 ## Architecture state metadata
 
 State is declared beside its owning ASL variables:

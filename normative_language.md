@@ -521,7 +521,9 @@ files are read when the project's roots include them, or on request with
 request with `--discover pto-adrs`, by a `pto-adr` adapter: each is a
 `decision` node with an `affects` edge to each clause or unit it names and a
 `supersedes` edge to each ADR it replaces. An index built with either flag is
-not a release input.
+not a release input. A unit carries `asl_digest`, a fingerprint of its ASL code
+and machine records (prose comments, layout and review records excluded), which
+`ndf diff` compares so that a change of a unit's code is a modification.
 
 PTO state records use exactly this authored shape:
 

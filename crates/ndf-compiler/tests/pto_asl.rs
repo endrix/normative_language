@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ndf_compiler::adapters::pto_asl::{
-    AslDeclaration, asl_declarations, display_title, implied_definitions, instruction_clause_id,
-    instruction_contract, parse_pto_asl, parse_pto_asl_text,
+    ASL_DIGEST, AslDeclaration, asl_declarations, asl_digest, display_title, implied_definitions,
+    instruction_clause_id, instruction_contract, parse_pto_asl, parse_pto_asl_text,
 };
 use ndf_compiler::adapters::{Discovery, parse_project, parse_project_with};
 use ndf_compiler::manifest::ProjectManifest;
@@ -801,5 +801,117 @@ fn a_dangling_test_requirement_fails_validation() {
             .map(|diagnostic| diagnostic.code.as_str())
             .collect::<Vec<_>>(),
         ["NDF-EDGE-001"]
+    );
+}
+
+const UNIT: &str = r#"// PTO-UNIT: {"id":"PTO-X","surface":"tile","classification":["test"],"depends_on":[]}
+// PTO-REVIEW: {"review_method":"formal-definition-read","outcome":"FORMAL-COMPLETE"}
+// DOC-BEGIN: operation
+// The unit's value is one.
+pure func XValue() => integer
+begin
+    let name : string = "a b // c";
+    return 1; // one
+end;
+// DOC-END: operation
+"#;
+
+#[test]
+fn a_units_fingerprint_follows_its_code_and_records_and_not_its_prose() {
+    let base = asl_digest(UNIT);
+    assert_eq!(base.len(), 64);
+    assert!(base.chars().all(|character| character.is_ascii_hexdigit()));
+
+    let same = [
+        (
+            "reformatted",
+            UNIT.replace("XValue() => integer", "XValue()\n    =>   integer")
+                .replace("    return 1;", "\treturn  1 ;"),
+        ),
+        (
+            "a comment",
+            UNIT.replace("The unit's value is one.", "The value is one, always."),
+        ),
+        (
+            "a block comment",
+            UNIT.replace("begin\n", "begin /* a note\n spanning lines */\n"),
+        ),
+        (
+            "the review record",
+            UNIT.replace("FORMAL-COMPLETE", "FORMAL-PARTIAL"),
+        ),
+        (
+            "a prose annotation",
+            UNIT.replace(
+                "// DOC-BEGIN",
+                "// PTO-REQ-X-001: exact integer result.\n// DOC-BEGIN",
+            ),
+        ),
+        (
+            "the markers",
+            UNIT.replace("DOC-BEGIN: operation", "DOC-BEGIN: semantics"),
+        ),
+        (
+            "a record's spacing",
+            UNIT.replace(r#""surface":"tile""#, r#""surface" : "tile""#),
+        ),
+    ];
+    for (what, text) in same {
+        assert_eq!(asl_digest(&text), base, "{what} is not a change");
+    }
+
+    let different = [
+        ("the code", UNIT.replace("return 1;", "return 2;")),
+        (
+            "a unit record",
+            UNIT.replace(r#""surface":"tile""#, r#""surface":"block""#),
+        ),
+        (
+            "an instruction record",
+            UNIT.replace(
+                "// PTO-REVIEW",
+                "// PTO-INSTRUCTION: {\"mnemonic\":\"X\"}\n// PTO-REVIEW",
+            ),
+        ),
+        (
+            "a token boundary",
+            UNIT.replace("pure func XValue", "pure funcXValue"),
+        ),
+        (
+            "a string's spacing",
+            UNIT.replace(r#""a b // c""#, r#""a  b // c""#),
+        ),
+        (
+            "a comment marker inside a string",
+            UNIT.replace(r#""a b // c""#, r#""a b // d""#),
+        ),
+    ];
+    for (what, text) in different {
+        assert_ne!(asl_digest(&text), base, "{what} is a change");
+    }
+}
+
+#[test]
+fn a_unit_carries_its_files_fingerprint_and_nothing_else_does() {
+    let root = repository()
+        .join("tests/fixtures/pto-asl-project")
+        .canonicalize()
+        .unwrap();
+    let manifest = ProjectManifest::load(&root.join("ndf.yaml")).unwrap();
+    let path = root.join("owner.asl");
+    let parsed = parse_pto_asl(&path, &manifest).unwrap();
+    let digests: Vec<(&str, Option<&String>)> = parsed
+        .nodes
+        .iter()
+        .map(|node| (node.id.local_id(), node.attributes.get(ASL_DIGEST)))
+        .collect();
+
+    let expected = asl_digest(&fs::read_to_string(&path).unwrap());
+    assert_eq!(
+        digests,
+        [
+            ("PTO-ARCH-OWNER", Some(&expected)),
+            ("PTO-STATE-ARCH-OWNER", None),
+        ]
     );
 }

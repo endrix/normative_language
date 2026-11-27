@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::Serialize;
 
 use crate::CompilerError;
+use crate::adapters::pto_asl::ASL_DIGEST;
 use crate::index::{NdfIndex, NodeRecord};
 use ndf_core::identity::NodeId;
 
@@ -268,7 +269,18 @@ fn semantically_equal(left: &NodeRecord, right: &NodeRecord) -> bool {
         && left.status == right.status
         && left.owner == right.owner
         && left.body == right.body
-        && left.attributes == right.attributes
+        && without_digest(&left.attributes) == without_digest(&right.attributes)
+}
+
+/// A node's attributes but an ASL unit's content fingerprint: whether a
+/// change of a unit's code bears on a consumer is not decided here, so the
+/// release impact reads as it did before units carried one.
+fn without_digest(attributes: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
+    attributes
+        .iter()
+        .filter(|(key, _)| key.as_str() != ASL_DIGEST)
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect()
 }
 
 fn is_pto_state(node: &NodeRecord) -> bool {

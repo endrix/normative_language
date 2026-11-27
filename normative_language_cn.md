@@ -514,7 +514,9 @@ roots 包含它们时读取，或在显式使用 `--discover pto-tests` 时读�
 的架构决策记录（ADR）在显式使用 `--discover pto-adrs` 时由 `pto-adr` adapter
 读取：每条记录是一个 `decision` 节点，以 `affects` 边指向其列出的每个
 clause 或 unit，并以 `supersedes` 边指向其取代的每个 ADR。带任一标志构建的
-索引都不是发布输入。
+索引都不是发布输入。每个 unit 带有 `asl_digest`，即其 ASL 代码与机器记录的
+指纹（不含说明性注释、排版和评审记录）；`ndf diff` 比较该指纹，因此 unit
+代码的改动会被报告为修改。
 
 PTO 状态记录严格采用以下创作形态：
 

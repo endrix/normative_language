@@ -28,6 +28,11 @@ All notable changes to NDF are documented here.
   graph dependencies are read at their locked commits from their checkouts'
   objects, tool-only dependencies are not verified (`NDF-REV-001` to
   `NDF-REV-003`).
+- A PTO ASL unit carries `asl_digest`, a SHA-256 of its ASL code and machine
+  records with comments, layout and the `PTO-REVIEW` record left out, and
+  `ndf diff` reports a unit whose fingerprint changed as modified. PTO release
+  impact ignores it. The PTO adapter's golden outputs gain the attribute and
+  nothing else.
   `scripts/check-markdown-parity` compares two `ndf` binaries on Markdown
   projects byte for byte.
 - `ndf diagram` emits one document as a diagram graph document (`--format
