@@ -6,9 +6,9 @@ same day: tests reach the index through an opt-in **discovery switch**
 
 **Progress (2026-11-27):** phases 0 to 4 are done: normative_language on
 `feat/pto-evidence`, ndf-ide on its own `feat/pto-evidence` (both local, not
-pushed). In phase 5, 5.1 and 5.3 are done. For 5.2, D5 is taken and the
-fingerprint is in (`9b0a19e`); the diagram badges and the ndf-ide command
-remain (see "Phase 5 outcome"). Details in the outcome sections at the end.
+pushed). Phase 5 is done: 5.1, 5.2 and 5.3. 5.2 is built as D5 chose (see
+"Phase 5 outcome" and "Changes on the diagram"). Details in the outcome
+sections at the end.
 
 **Goal:** ndf-ide shows, for a PTO-SPEC clause, which tests verify it, of
 which kind, and which decisions (ADRs) changed it. Its coverage view then
@@ -361,8 +361,9 @@ in section 3 says.
       ndf-ide's `ndf.groupBy` gains that value. On pto-spec the refinement
       ladder has a layer for only 477 of 2,139 nodes, so this is the useful
       grouping there.
-- [ ] **5.2** *(D5 taken; fingerprint and revision builds done, badges and
-      command remain)* ndf-ide
+- [x] **5.2** *(built as D5 chose: revision builds instead of a worktree,
+      badges from `ndf diagram --since` instead of the overlay; see "Changes on
+      the diagram")* ndf-ide
       **NDF: Show Changes Since…**. It asks for a commit or
       tag, builds that revision's index from a detached temporary worktree,
       runs the existing `ndf diff BEFORE AFTER`, and paints the results:
@@ -832,5 +833,78 @@ pto-spec `ndf diff` cannot see the changes that matter.
 - **The diagram:** a unit's facts now list the fingerprint like any other
   attribute.
 - **Still to build for 5.2:** `ndf diagram --since <index>` badges, and the
-  ndf-ide command.
+  ndf-ide command. Both are now built; see the next section.
+
+## Changes on the diagram (2026-11-27)
+
+This finishes 5.2. normative_language `39e7dbb` adds the marks, and ndf-ide
+`98d9cfe` adds the command.
+
+- **`ndf diagram --since INDEX [--since-label TEXT]`:**
+  - The project now is indexed into a temporary file and compared with the
+    earlier index by `semantic_diff`, so the marks follow `ndf diff`'s rules,
+    the fingerprint included.
+  - A changed clause gets a badge: `added` (tone info), `modified` or
+    `superseded` (warning), `moved` or `relinked` (neutral). `relinked` means
+    the clause is in `edge_only`.
+  - It also gets a `Since <label>` fact, placed before Trace/Body/Contract as
+    a fold's is, saying what changed: the fields (`text`, `title`, `status`,
+    `ASL code`, ...), `from a.md:3`, or how many links were added and
+    removed.
+  - Each document node of the overview gets an `N changed` badge and the
+    same fact with its counts.
+  - The view's facts (`graph.meta.facts`) add up the changes, for the
+    document in a document view and the whole project in the overview and a
+    trace. They list the removed clauses, which cannot be drawn: the first 50
+    by ID and file, then a count.
+  - `--since-label` names the earlier side. Without it, the label is the
+    commit the index records, shortened to 12 digits. A missing index is an
+    error (exit 2), and a label without an index is refused by clap.
+  - The marks are a pass over the finished document behind a separate entry
+    point (`build_diagram_with_changes`). `build_diagram` and every diagram
+    without the flag are unchanged.
+- **Why badges and not the overlay:** the platform's overlay
+  (`DiagramStatusSource`) is one per profile and coverage already holds it.
+  Its four states (idle, running, succeeded, failed) cannot tell added from
+  modified. Badges and facts ride on the document `ndf diagram` prints, so
+  they need nothing from Dialogram.
+- **ndf-ide, *NDF: Show Changes Since…* and *NDF: Clear Changes*:**
+  - The pick offers tags (newest first, 50), recent commits (30), or a typed
+    revision.
+  - The baseline is `ndf build --revision` into `os.tmpdir()/ndf-since-*`,
+    with the sources `ndf.discover` names. It is kept per project in the
+    extension host, and `cliGraphArgs` adds `--since` and `--since-label`
+    while it exists.
+  - The open diagrams of the project (custom-editor tabs of `ndf.specDiagram`
+    whose project is that one) are refreshed through `refreshDiagramModel`
+    with only their `sourceUri`. NDF has no `cliHierarchyArgs`, so a refresh
+    reruns the plan.
+  - The summary is `ndf diff` of the baseline and an index of the project now
+    (the uncommitted edits included). It shows in the status bar and in the
+    *NDF Changes* output, with every removed ID.
+  - *Clear Changes* is offered through the `ndf.changesShown` context key.
+    Baselines are removed when the extension is disposed.
+- **Measured on pto-spec, since `v0.59.0.0`:**
+  - The baseline builds in 1.5 s and the index of the project now in 0.5 s;
+    the diff takes 0.1 s, and a marked diagram 0.8 s.
+  - With tests and ADRs discovered, the baseline takes 2.2 s and a marked
+    diagram 1.9 s.
+  - The diff: 54 added, 820 modified, 20 moved, 31 relinked, 0 removed
+    (with tests and ADRs: 315 added, 834 modified, 20 moved, 771 relinked).
+  - C.LDI's document marks its unit and the AGU dispatch model it draws as
+    `modified: ASL code`.
+  - The overview marks 848 of 961 documents.
+  - Nothing is written under pto-spec.
+- **Tests:**
+  - ndf-compiler: every kind of change on the PTO diagram fixture (document,
+    overview, removed list, label from the index, no facts without the
+    flag).
+  - ndf-cli: `--since` against a revision build of a temporary repository
+    whose work tree changed a unit's code, the missing-index error, and the
+    label without an index.
+  - ndf-ide: 8 tests, one of them with the real ndf in a temporary Git
+    repository.
+- **Gates:** fmt, clippy and 171 tests pass. Markdown parity: 663 outputs, 0
+  differ (the PTO outputs differ only by `asl_digest`, as in `9b0a19e`).
+  ndf-ide: 74 tests pass, and tsc and esbuild build.
 
