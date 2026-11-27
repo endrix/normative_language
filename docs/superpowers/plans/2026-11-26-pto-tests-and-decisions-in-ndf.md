@@ -6,8 +6,9 @@ same day: tests reach the index through an opt-in **discovery switch**
 
 **Progress (2026-11-27):** phases 0 to 4 are done: normative_language on
 `feat/pto-evidence`, ndf-ide on its own `feat/pto-evidence` (both local, not
-pushed). In phase 5, 5.1 and 5.3 are done. 5.2 is blocked on decision D5
-(see "Phase 5 outcome"). Details in the outcome sections at the end.
+pushed). In phase 5, 5.1 and 5.3 are done. For 5.2, D5 is taken and the
+fingerprint is in (`9b0a19e`); the diagram badges and the ndf-ide command
+remain (see "Phase 5 outcome"). Details in the outcome sections at the end.
 
 **Goal:** ndf-ide shows, for a PTO-SPEC clause, which tests verify it, of
 which kind, and which decisions (ADRs) changed it. Its coverage view then
@@ -174,6 +175,9 @@ pto-spec. ndf therefore finds the tests itself, but only when asked.
   like the tests. The manifest key stays the route for upstream adoption
   (section 5).
 - **D3** as recommended, the same day: `affects` reaches units.
+- **D5** as recommended, the same day, when you said "go ahead with the
+  fingerprint": a unit carries `asl_digest`, compared by `ndf diff` and
+  ignored by release impact.
 
 Two smaller defaults, which you can overrule while reading:
 - **A test's own unit** (`source`) is recorded as an attribute, not an edge.
@@ -357,7 +361,8 @@ in section 3 says.
       ndf-ide's `ndf.groupBy` gains that value. On pto-spec the refinement
       ladder has a layer for only 477 of 2,139 nodes, so this is the useful
       grouping there.
-- [ ] **5.2** *(blocked on D5, see "Phase 5 outcome")* ndf-ide
+- [ ] **5.2** *(D5 taken; fingerprint and revision builds done, badges and
+      command remain)* ndf-ide
       **NDF: Show Changes Since…**. It asks for a commit or
       tag, builds that revision's index from a detached temporary worktree,
       runs the existing `ndf diff BEFORE AFTER`, and paints the results:
@@ -765,7 +770,7 @@ pto-spec `ndf diff` cannot see the changes that matter.
     change, and ndf-ide runs on the *installed* Dialogram extension
     (`extensionDependencies`), so using it means reinstalling Dialogram too.
 
-**D5 (open):** how a PTO unit's change is seen. Recommended:
+**D5 (taken 2026-11-27, as recommended):** how a PTO unit's change is seen. Recommended:
 - **What the adapter records:** the PTO ASL adapter stores a digest of each
   unit's ASL text as an attribute.
 - **What the diff compares:** `semantic_diff` compares that attribute where
@@ -804,4 +809,28 @@ pto-spec `ndf diff` cannot see the changes that matter.
 - **Tests:** 3 CLI tests: a project in a subdirectory with a dirty work
   tree; a moved graph dependency with a missing tool; and four refused
   revisions.
+
+**The unit fingerprint (normative_language `9b0a19e`, D5).**
+- **What a unit carries:** `asl_digest`, the SHA-256 of its file's ASL code
+  without comments and of its JSON machine records except `PTO-REVIEW`. Both
+  are compacted, so layout doesn't count and token boundaries are kept.
+- **What compares it:** `ndf diff` reports a unit as modified when both
+  sides carry the fingerprint and differ. Release impact ignores it.
+- **On pto-spec:** 960 units carry it.
+  - #431 diffs as 706 modified units, one per changed unit file; before
+    this, it was 0.
+  - `v0.59.0.0..HEAD` diffs as 786 modified units and 34 modified
+    requirements. That is every changed unit file but one, whose only change
+    is clause text and which shows as its requirement instead.
+- **Parity:** the Markdown entries are identical, 663 outputs with 0 that
+  differ. The 92 PTO outputs differ only by the attribute and by the
+  semantic hash that includes it. This was checked by stripping the
+  attribute from both binaries' outputs: 36 of 37 outputs are then
+  identical, and the 37th, the export, differs only in its recorded
+  semantic hash. The two PTO golden files gain the attribute and nothing
+  else.
+- **The diagram:** a unit's facts now list the fingerprint like any other
+  attribute.
+- **Still to build for 5.2:** `ndf diagram --since <index>` badges, and the
+  ndf-ide command.
 
