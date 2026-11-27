@@ -758,6 +758,7 @@ pto-spec `ndf diff` cannot see the changes that matter.
     `git archive` does not include submodules. An old revision is therefore
     built from an archive with that path linked to the live checkout.
     A `git worktree add`, by contrast, writes under pto-spec's `.git`.
+    *Solved since (`4fa0efd`):* `ndf build --revision REV`, below.
   - **The overlay has room for one source only.** The platform's status
     source takes a single source per profile (`DiagramProfile.statusSource`),
     so changes would replace coverage. A second source is a Dialogram API
@@ -774,6 +775,33 @@ pto-spec `ndf diff` cannot see the changes that matter.
 - **How changes are drawn:** `ndf diagram --since <index>` draws added,
   modified and moved clauses as badges with a "Changed since" fact, and
   counts the removed ones in the facts. This needs no Dialogram change.
-- **How the old revision is built:** ndf-ide builds it from `git archive`
-  with the dependency linked, as above.
+- **How the old revision is built:** `ndf build --revision REV`, below.
+
+**Building an earlier revision (normative_language `4fa0efd`, `904ac43`).**
+- **What it does:** `ndf build --revision REV` reads the project's files
+  from the repository's objects, through a private index file, into a
+  temporary directory. The repository's index, work tree and refs are not
+  written; uncommitted changes play no part.
+- **Same index as a checkout:** a build at `HEAD` has the work-tree build's
+  semantic hash. The answer adds the commit as `revision`.
+- **Dependencies:** a graph dependency is read at the commit the
+  revision's lock pins, from its checkout's objects, wherever that
+  checkout's HEAD is now. A tool-only dependency such as pto-spec's
+  `tools/ndf` is not read by a build and is not verified, so a build at a
+  revision is not a release build.
+- **Codes:** `NDF-REV-001` (unknown revision, or not in a work tree),
+  `NDF-REV-002` (no `ndf.yaml` at that revision), `NDF-REV-003` (the
+  dependency checkout lacks the locked commit).
+- **On pto-spec:** every release since `ndf.lock` was added (#66) builds
+  in about 1.4 s. `v0.59.0.0` against `HEAD` diffs as 54 added,
+  34 modified and 21 moved clauses and 446 added edges. Over the same
+  range 2,321 `.asl` files changed, which is D5 again.
+- **A related fix (`904ac43`):** the work-tree build's cleanliness check
+  ran `git status` in each dependency checkout, which took an optional
+  index lock under pto-spec's `.git/modules/tools/ndf` on every build.
+  It now runs with `--no-optional-locks`, so neither kind of build writes
+  under pto-spec.
+- **Tests:** 3 CLI tests: a project in a subdirectory with a dirty work
+  tree; a moved graph dependency with a missing tool; and four refused
+  revisions.
 
