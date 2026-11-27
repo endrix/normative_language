@@ -4,6 +4,7 @@ use std::process::Command as ProcessCommand;
 
 use ndf_compiler::CompilerError;
 use ndf_compiler::adapters::Discovery;
+use ndf_compiler::changes::Changes;
 use ndf_compiler::dependencies::resolve_dependencies;
 use ndf_compiler::diagram::{GraphDocument, failure_document};
 use ndf_compiler::diff::semantic_diff;
@@ -262,6 +263,8 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
             workflow,
             view,
             discover,
+            since,
+            since_label,
         }) => {
             debug_assert_eq!(
                 format,
@@ -274,6 +277,10 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
                 workflow.as_deref(),
                 view.as_deref(),
                 &DiscoverSource::all(&discover),
+                since.as_deref().map(|index| Since {
+                    index,
+                    label: since_label.as_deref(),
+                }),
             )?;
             Envelope::checked("diagram", ok, document, Vec::new()).map_err(Into::into)
         }
@@ -299,12 +306,19 @@ pub fn group_by(group: &DiagramGroup) -> ndf_compiler::diagram::GroupBy<'_> {
 ///
 /// `discovery` names sources the project does not declare that are read as
 /// well (`--discover`); empty, the project is exactly its declared roots.
+/// What `ndf diagram --since INDEX [--since-label TEXT]` asks to mark.
+pub struct Since<'a> {
+    pub index: &'a Path,
+    pub label: Option<&'a str>,
+}
+
 pub fn diagram_document(
     file: &Path,
     group: ndf_compiler::diagram::GroupBy<'_>,
     workflow: Option<&str>,
     view: Option<&str>,
     discovery: &[Discovery],
+    since: Option<Since<'_>>,
 ) -> Result<(GraphDocument, bool), CompilerError> {
     // The project's files are matched against the file by absolute path; a
     // relative one (`asl/x.asl`, run from the project root) would find none.
@@ -330,7 +344,27 @@ pub fn diagram_document(
         workflow,
         view,
     };
-    let document = ndf_compiler::diagram::build_diagram(&request)?;
+    let document = match since {
+        None => ndf_compiler::diagram::build_diagram(&request)?,
+        Some(since) => {
+            // A missing index is the caller's mistake, not the project's: an
+            // error, not a document drawn without the marks it asked for.
+            if !since.index.is_file() {
+                return Err(CompilerError::Contract(format!(
+                    "no index at {}",
+                    since.index.display()
+                )));
+            }
+            let before = NdfIndex::open(since.index)?;
+            let changes = Changes::between(
+                &before,
+                &loaded.graph,
+                &loaded.manifest.project,
+                since.label,
+            )?;
+            ndf_compiler::diagram::build_diagram_with_changes(&request, &changes)?
+        }
+    };
     let clean = document
         .diagnostics
         .iter()

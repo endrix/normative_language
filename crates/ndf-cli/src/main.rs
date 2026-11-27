@@ -43,6 +43,8 @@ fn main() -> ExitCode {
         workflow,
         view,
         discover,
+        since,
+        since_label,
     }) = &arguments.command
     {
         // The bare document on stdout: a diagram consumer parses it as is.
@@ -55,6 +57,10 @@ fn main() -> ExitCode {
             workflow.as_deref(),
             view.as_deref(),
             &args::DiscoverSource::all(discover),
+            since.as_deref().map(|index| run::Since {
+                index,
+                label: since_label.as_deref(),
+            }),
         ) {
             Ok((document, _)) => {
                 println!(

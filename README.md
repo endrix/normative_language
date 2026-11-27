@@ -139,6 +139,22 @@ documents added up by type. Every document carries the outline of the project
 it offers (`meta.views`), so a consumer lists the documents and offers the
 traces without a second export.
 
+`--since INDEX` marks what changed since an earlier index, typically
+`ndf build --revision REV` built with the same `--discover`:
+
+```bash
+ndf build --root . --revision v0.59.0 --output before.sqlite
+ndf diagram docs/pipeline.md --format graph --since before.sqlite --since-label v0.59.0
+```
+
+The project as it is now is compared with the index by `ndf diff`'s rules. A
+changed clause gets a badge (`added`, `modified`, `moved`, `superseded`, or
+`relinked` when only its edges changed) and a `Since v0.59.0` fact saying what
+changed (`text`, `ASL code`, `from a.md:3`). In the overview each document
+counts its changes. The view's facts add them up, for the document or the whole
+project, and list the removed clauses, which cannot be drawn. Without
+`--since-label` the marks name the commit the index records.
+
 `--format graph` prints the bare document for a consumer such as the
 [Dialogram](https://github.com/endrix) `ndf-ide` shell, which parses stdout as
 is; `--format json` wraps it in the usual envelope. The command finds the

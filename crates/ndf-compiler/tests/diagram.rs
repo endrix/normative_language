@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use ndf_compiler::adapters::Discovery;
 use ndf_compiler::diagram::{
     DiagramRequest, GraphDocument, GroupBy, ROOT_SCOPE, VIEWS, build_diagram,
-    document_relative_path, export_payload, failure_document, file_uri,
+    build_diagram_with_changes, document_relative_path, export_payload, failure_document, file_uri,
 };
 use ndf_compiler::project::{find_project_root, load_project, load_project_with};
 use serde_json::Value;
@@ -1814,4 +1814,166 @@ fn grouping_by_an_attribute_puts_each_clause_in_its_value_and_the_outline_follow
             ("tile", "surface:tile")
         ]
     );
+}
+
+#[test]
+fn changes_since_an_earlier_index_are_marked_on_the_clauses_documents_and_view() {
+    use ndf_compiler::changes::Changes;
+    use ndf_compiler::index::{BuildProvenance, NdfIndex, build_index};
+
+    let root = repository()
+        .join("tests/fixtures/pto-asl-diagram")
+        .canonicalize()
+        .unwrap();
+    let loaded = load_project(&root).unwrap();
+    // The earlier side differs from the project now in one way per change.
+    let mut before = loaded.graph.clone();
+    let node = |graph: &ndf_core::model::Graph, id: &str| -> usize {
+        graph
+            .nodes
+            .iter()
+            .position(|node| node.id.local_id() == id)
+            .unwrap()
+    };
+    let at = node(&before, "PTO-TILE-WIDGET-CONTRACT-001");
+    before.nodes[at].body = "A widget MUST publish.".to_owned();
+    let at = node(&before, "PTO-TILE-WIDGET");
+    before.nodes[at]
+        .attributes
+        .insert("asl_digest".to_owned(), "0".repeat(64));
+    let at = node(&before, "PTO-TILE-GADGET");
+    before.nodes[at].source.line += 1;
+    let contract = node(&before, "PTO-TILE-WIDGET-CONTRACT-001");
+    let mut retired = before.nodes[contract].clone();
+    retired.id = ndf_core::identity::NodeId::new("pto-spec", "PTO-TILE-WIDGET-OLD-001").unwrap();
+    before.nodes.push(retired);
+    let added = node(&before, "PTO-TILE-GADGET-CONTRACT-001");
+    let added_id = before.nodes.remove(added).id;
+    before
+        .edges
+        .retain(|edge| edge.source != added_id && edge.target != added_id);
+    let directory = tempdir().unwrap();
+    let index = directory.path().join("before.sqlite");
+    build_index(
+        &before,
+        &index,
+        &BuildProvenance {
+            project_commits: vec![(
+                "pto-spec".to_owned(),
+                "0123456789abcdef".repeat(3)[..40].to_owned(),
+            )],
+            format_version: "0.2".to_owned(),
+            ir_version: "0.1".to_owned(),
+            tool_version: "0.1.0".to_owned(),
+            normative_roots: Vec::new(),
+        },
+    )
+    .unwrap();
+    let changes = Changes::between(
+        &NdfIndex::open(&index).unwrap(),
+        &loaded.graph,
+        "pto-spec",
+        None,
+    )
+    .unwrap();
+    let draw = |file: &str| {
+        build_diagram_with_changes(
+            &DiagramRequest {
+                project_root: &root,
+                manifest: &loaded.manifest,
+                graph: &loaded.graph,
+                dependencies: &loaded.dependencies,
+                file: &root.join(file),
+                group: GroupBy::None,
+                workflow: None,
+                view: None,
+            },
+            &changes,
+        )
+        .unwrap()
+    };
+    let marks = |document: &GraphDocument, id: &str| -> (Vec<Value>, Vec<Value>) {
+        let node = document
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id == format!("node:scope:root:{id}"))
+            .unwrap();
+        let since = |key: &str| -> Vec<Value> {
+            node.meta[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| {
+                    item["label"]
+                        .as_str()
+                        .is_some_and(|label| label.starts_with("Since"))
+                        || matches!(
+                            item["text"].as_str(),
+                            Some("added" | "modified" | "moved" | "relinked")
+                        )
+                        || item["text"]
+                            .as_str()
+                            .is_some_and(|text| text.ends_with(" changed"))
+                })
+                .cloned()
+                .collect()
+        };
+        (since("badges"), since("facts"))
+    };
+
+    // The label is the earlier index's commit, shortened.
+    assert_eq!(changes.label, "0123456789ab");
+    // The document: each changed clause says how, the view adds them up and
+    // lists the clause that is gone.
+    let widget = draw("asl/widget.asl");
+    assert_eq!(
+        marks(&widget, "PTO-TILE-WIDGET"),
+        (
+            vec![serde_json::json!({ "text": "modified", "tone": "warning" })],
+            vec![
+                serde_json::json!({ "label": "Since 0123456789ab", "value": "modified: ASL code" })
+            ]
+        )
+    );
+    assert_eq!(
+        marks(&widget, "PTO-TILE-WIDGET-CONTRACT-001").1,
+        [serde_json::json!({ "label": "Since 0123456789ab", "value": "modified: text" })]
+    );
+    assert_eq!(
+        widget.graph.meta["facts"],
+        serde_json::json!([
+            { "label": "Since 0123456789ab", "value": "2 modified, 1 removed" },
+            {
+                "label": "Removed",
+                "value": "- `PTO-TILE-WIDGET-OLD-001` (asl/widget.asl)",
+                "markdown": true
+            }
+        ])
+    );
+    let gadget = draw("asl/gadget.asl");
+    assert_eq!(
+        marks(&gadget, "PTO-TILE-GADGET-CONTRACT-001").1,
+        [serde_json::json!({ "label": "Since 0123456789ab", "value": "added: new" })]
+    );
+    assert_eq!(
+        marks(&gadget, "PTO-TILE-GADGET").1,
+        [
+            serde_json::json!({ "label": "Since 0123456789ab", "value": "moved: from asl/gadget.asl:2" })
+        ]
+    );
+    // The overview: each document counts its changes.
+    let overview = draw("ndf.yaml");
+    assert_eq!(
+        marks(&overview, "widget"),
+        (
+            vec![serde_json::json!({ "text": "3 changed", "tone": "warning" })],
+            vec![
+                serde_json::json!({ "label": "Since 0123456789ab", "value": "2 modified, 1 removed" })
+            ]
+        )
+    );
+    // Without --since, the same diagram has none of it.
+    let plain = pto_diagram("asl/widget.asl", None, None, &[]);
+    assert!(plain.graph.meta.get("facts").is_none());
 }

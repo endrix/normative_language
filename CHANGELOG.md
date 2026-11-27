@@ -33,6 +33,10 @@ All notable changes to NDF are documented here.
   `ndf diff` reports a unit whose fingerprint changed as modified. PTO release
   impact ignores it. The PTO adapter's golden outputs gain the attribute and
   nothing else.
+- `ndf diagram --since INDEX [--since-label TEXT]` marks what changed since an
+  earlier index (`ndf diff`'s rules): a badge and a fact on each changed clause,
+  a count on each document of the overview, totals and removed clauses in the
+  view's facts. Without the flag the diagram is unchanged.
   `scripts/check-markdown-parity` compares two `ndf` binaries on Markdown
   projects byte for byte.
 - `ndf diagram` emits one document as a diagram graph document (`--format

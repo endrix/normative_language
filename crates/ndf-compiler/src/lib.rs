@@ -2,6 +2,7 @@
 
 pub mod adapters;
 pub mod baseline;
+pub mod changes;
 pub mod dependencies;
 pub mod diagram;
 pub mod diagram_links;

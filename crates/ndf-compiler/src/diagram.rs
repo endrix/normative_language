@@ -35,6 +35,7 @@ use crate::adapters::pto_adr::is_pto_decision;
 use crate::adapters::pto_asl::{
     asl_declarations, display_title, implied_definitions, instruction_contract,
 };
+use crate::changes::Changes;
 use crate::dependencies::DependencyGraph;
 use crate::diagram_links::{
     FileIndex, LinkTarget, has_file_extension, link_markdown, link_path, parse_file_ref,
@@ -396,17 +397,44 @@ pub fn failure_document(file: &Path, message: impl Into<String>) -> GraphDocumen
 
 /// Build the diagram the request asks for.
 pub fn build_diagram(request: &DiagramRequest<'_>) -> Result<GraphDocument, CompilerError> {
+    build(request, None)
+}
+
+/// [`build_diagram`] with what changed since an earlier index marked on it
+/// (`ndf diagram --since`, see [`Changes::mark`]): in a document view the
+/// totals are the document's, in the overview and a trace the project's.
+pub fn build_diagram_with_changes(
+    request: &DiagramRequest<'_>,
+    changes: &Changes,
+) -> Result<GraphDocument, CompilerError> {
+    build(request, Some(changes))
+}
+
+fn build(
+    request: &DiagramRequest<'_>,
+    changes: Option<&Changes>,
+) -> Result<GraphDocument, CompilerError> {
     let relative = document_relative_path(request.project_root, request.file)?;
     let project = Project::new(request)?;
     let unit = project.select_unit(&relative, request.workflow)?;
-    match request.view {
+    let mut document = match request.view {
         Some(edge_type) => project.trace_view(&unit, edge_type, request.group),
         None => match &unit {
             Unit::Project => project.project_view(),
             Unit::Document(document) => project.document_view(document, request.group),
             Unit::Clause(_, document) => project.document_view(document, request.group),
         },
+    }?;
+    if let Some(changes) = changes {
+        let scope = match (&unit, request.view) {
+            (Unit::Document(document) | Unit::Clause(_, document), None) => {
+                Some(document.path.as_str())
+            }
+            _ => None,
+        };
+        changes.mark(&mut document, request.project_root, scope);
     }
+    Ok(document)
 }
 
 /// The node id of a clause: its local ID inside its own project, prefixed

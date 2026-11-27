@@ -143,6 +143,16 @@ pub enum Command {
         /// Also read sources the manifest does not declare (repeatable).
         #[arg(long, value_enum)]
         discover: Vec<DiscoverSource>,
+        /// Mark what changed since this earlier index (`ndf build
+        /// --revision REV`, with the same --discover): a badge and a fact
+        /// on each changed clause, totals and removed clauses in the view's
+        /// facts.
+        #[arg(long, value_name = "INDEX")]
+        since: Option<PathBuf>,
+        /// What the earlier index is called in the marks (a tag); without
+        /// it, the commit it records.
+        #[arg(long, value_name = "TEXT", requires = "since")]
+        since_label: Option<String>,
     },
 }
 

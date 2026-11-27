@@ -1859,3 +1859,103 @@ fn diff_of_two_revisions_sees_a_units_code_change_and_not_its_reformatting() {
         assert_eq!(layout[field], json!([]), "{field}: {layout}");
     }
 }
+
+#[test]
+fn diagram_since_an_earlier_revision_marks_what_the_work_tree_changed() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("spec");
+    repository_at(&root);
+    fs::write(
+        root.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: pto-spec\nroots: ['*.asl']\nid_prefixes: [PTO]\ndomains: [architecture, state]\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    let unit = root.join("counter.asl");
+    let text = "// PTO-UNIT: {\"id\":\"PTO-ARCH-COUNTER\",\"surface\":\"arch\",\"classification\":[\"test\"],\"depends_on\":[]}\npure func CounterNext(value: integer) => integer\nbegin\n    return value + 1;\nend;\n";
+    fs::write(&unit, text).unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "counter"]);
+    let root_argument = root.to_string_lossy().into_owned();
+    let before = directory
+        .path()
+        .join("before.sqlite")
+        .to_string_lossy()
+        .into_owned();
+    build_data(
+        &root,
+        &[
+            "build",
+            "--root",
+            &root_argument,
+            "--revision",
+            "HEAD",
+            "--output",
+            &before,
+        ],
+    );
+    // The work tree changes the unit's code, uncommitted.
+    fs::write(&unit, text.replace("value + 1", "value + 2")).unwrap();
+
+    let graph = |arguments: &[&str]| {
+        let output = Command::new(assert_cmd::cargo::cargo_bin!("ndf"))
+            .args(arguments)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (status, stdout, stderr) = graph(&[
+        "diagram",
+        "counter.asl",
+        "--format",
+        "graph",
+        "--since",
+        &before,
+        "--since-label",
+        "HEAD",
+    ]);
+    assert_eq!(status, Some(0), "{stderr}");
+    let document: Value = serde_json::from_str(&stdout).unwrap();
+    let unit_node = document["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "node:scope:root:PTO-ARCH-COUNTER")
+        .unwrap();
+    assert!(
+        unit_node["meta"]["badges"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({ "text": "modified", "tone": "warning" })),
+        "{unit_node}"
+    );
+    assert_eq!(
+        document["graph"]["meta"]["facts"],
+        json!([{ "label": "Since HEAD", "value": "1 modified" }])
+    );
+
+    // A missing index is an error, not a diagram without its marks; a label
+    // needs an index.
+    let (status, _, stderr) = graph(&[
+        "diagram",
+        "counter.asl",
+        "--format",
+        "graph",
+        "--since",
+        "missing.sqlite",
+    ]);
+    assert_eq!(status, Some(2));
+    assert!(stderr.contains("no index at missing.sqlite"), "{stderr}");
+    let (status, _, stderr) = graph(&["diagram", "counter.asl", "--since-label", "v1"]);
+    assert_eq!(status, Some(2));
+    assert!(stderr.contains("--since"), "{stderr}");
+}
