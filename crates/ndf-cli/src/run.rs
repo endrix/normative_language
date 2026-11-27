@@ -12,7 +12,7 @@ use ndf_compiler::fix::{FixMode, markdown_paths, safe_fix};
 use ndf_compiler::id_allocator::allocate_id;
 use ndf_compiler::index::{BuildProvenance, NdfIndex, build_index};
 use ndf_compiler::manifest::{ProjectLock, ProjectManifest};
-use ndf_compiler::project::{load_project_graph_with, load_project_with};
+use ndf_compiler::project::{load_project_at, load_project_graph_with, load_project_with};
 use ndf_compiler::pto_impact::pto_release_impact;
 use ndf_compiler::query::{query_nodes, trace};
 use ndf_compiler::report::{CoveragePolicy, coverage};
@@ -34,18 +34,44 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
             output,
             format: _,
             discover,
+            revision,
         }) => {
-            let (manifest, graph) = project_graph(&root, &DiscoverSource::all(&discover))?;
-            let build = build_index(&graph, &output, &provenance(&root, &manifest))?;
+            let discovery = DiscoverSource::all(&discover);
+            // At a revision, the commit stands for the project's revision; the
+            // normative roots are still the work tree's, which the index must
+            // stay out of.
+            let (manifest, graph, commit) = match revision {
+                Some(revision) => {
+                    let project = load_project_at(&root, &revision, &discovery)?;
+                    let commit = project.tree.commit().to_owned();
+                    (project.loaded.manifest, project.loaded.graph, Some(commit))
+                }
+                None => {
+                    let (manifest, graph) = project_graph(&root, &discovery)?;
+                    (manifest, graph, None)
+                }
+            };
+            let provenance = BuildProvenance {
+                project_commits: vec![(
+                    manifest.project.clone(),
+                    commit.clone().unwrap_or_else(|| revision_of(&root)),
+                )],
+                ..provenance(&root, &manifest)
+            };
+            let build = build_index(&graph, &output, &provenance)?;
+            let mut data = json!({
+                "output": build.output,
+                "semantic_hash": build.semantic_hash,
+                "node_count": build.node_count,
+                "edge_count": build.edge_count,
+            });
+            if let Some(commit) = commit {
+                data["revision"] = json!(commit);
+            }
             Envelope::checked(
                 "build",
                 !has_errors(&graph),
-                json!({
-                    "output": build.output,
-                    "semantic_hash": build.semantic_hash,
-                    "node_count": build.node_count,
-                    "edge_count": build.edge_count,
-                }),
+                data,
                 diagnostic_values(&graph.diagnostics)?,
             )
             .map_err(Into::into)
@@ -321,7 +347,7 @@ fn project_graph(
 
 fn provenance(root: &Path, manifest: &ProjectManifest) -> BuildProvenance {
     BuildProvenance {
-        project_commits: vec![(manifest.project.clone(), revision(root))],
+        project_commits: vec![(manifest.project.clone(), revision_of(root))],
         format_version: FORMAT_VERSION.to_owned(),
         ir_version: IR_VERSION.to_owned(),
         tool_version: TOOL_VERSION.to_owned(),
@@ -329,7 +355,7 @@ fn provenance(root: &Path, manifest: &ProjectManifest) -> BuildProvenance {
     }
 }
 
-fn revision(root: &Path) -> String {
+fn revision_of(root: &Path) -> String {
     let output = ProcessCommand::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(root)

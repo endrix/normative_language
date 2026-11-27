@@ -1531,3 +1531,262 @@ fn diagram_groups_by_an_attribute_and_refuses_a_malformed_group() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// A Git repository at `root` with a committer, for the revision tests.
+fn repository_at(root: &Path) {
+    fs::create_dir_all(root).unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "ndf@example.invalid"]);
+    git(root, &["config", "user.name", "NDF Test"]);
+}
+
+fn build_data(cwd: &Path, arguments: &[&str]) -> Value {
+    let (status, payload) = ndf(cwd, arguments);
+    assert_envelope(status, &payload, "build");
+    assert_eq!(payload["ok"], true, "{payload}");
+    payload["data"].clone()
+}
+
+#[test]
+fn build_at_a_revision_is_the_build_of_that_commit_and_leaves_the_work_tree_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let work = directory.path().join("repository");
+    // The project is a subdirectory of its repository.
+    let project = work.join("spec");
+    repository_at(&work);
+    fs::create_dir_all(project.join("docs")).unwrap();
+    let pipeline = project.join("docs/pipeline.md");
+    fs::write(
+        &pipeline,
+        r#"---
+doc_id: DOC-PIPE
+status: active
+authority: normative
+owner: architecture
+---
+
+# Pipeline
+
+## Issue width {#PIPE-001}
+<!-- ndf: kind=requirement modality=must refinement=L1 domain=core status=active -->
+
+The core MUST issue no more than two instructions per cycle.
+
+## Retire order {#PIPE-002}
+<!-- ndf: kind=requirement modality=must refinement=L1 domain=core status=active -->
+
+The core MUST retire instructions in program order.
+"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: fixture\nroots: ['docs/**/*.md']\nid_prefixes: [DOC, PIPE]\ndomains: [core]\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    git(&work, &["add", "spec"]);
+    git(&work, &["commit", "-qm", "first"]);
+    let first = git(&work, &["rev-parse", "HEAD"]);
+    let root = project.to_string_lossy().into_owned();
+    let output = |name: &str| directory.path().join(name).to_string_lossy().into_owned();
+    let checkout = build_data(
+        &project,
+        &[
+            "build",
+            "--root",
+            &root,
+            "--output",
+            &output("checkout.sqlite"),
+        ],
+    );
+
+    // A second commit changes one clause's text, and the work tree another.
+    let text = fs::read_to_string(&pipeline).unwrap();
+    let edited = text.replacen("MUST", "MUST NOT", 1);
+    assert_ne!(edited, text);
+    fs::write(&pipeline, &edited).unwrap();
+    git(&work, &["commit", "-qam", "second"]);
+    let second = git(&work, &["rev-parse", "HEAD"]);
+    let uncommitted = format!("{edited}\nAn uncommitted note.\n");
+    fs::write(&pipeline, &uncommitted).unwrap();
+    let status = git(&work, &["status", "--porcelain"]);
+
+    let at_first = build_data(
+        &project,
+        &[
+            "build",
+            "--root",
+            &root,
+            "--revision",
+            "HEAD~1",
+            "--output",
+            &output("first.sqlite"),
+        ],
+    );
+    let at_second = build_data(
+        &project,
+        &[
+            "build",
+            "--root",
+            &root,
+            "--revision",
+            "HEAD",
+            "--output",
+            &output("second.sqlite"),
+        ],
+    );
+
+    // The build of a commit is the build of a clean checkout of it, hash and
+    // all, and says which commit it was.
+    assert_eq!(at_first["revision"], first);
+    assert_eq!(at_second["revision"], second);
+    assert_eq!(at_first["semantic_hash"], checkout["semantic_hash"]);
+    assert_eq!(at_first["node_count"], checkout["node_count"]);
+    assert!(checkout.get("revision").is_none());
+    // Two revisions diff as the clause that changed between them.
+    let (_, diff) = ndf(
+        &project,
+        &["diff", &output("first.sqlite"), &output("second.sqlite")],
+    );
+    assert_eq!(
+        diff["data"]["modified"].as_array().unwrap().len(),
+        1,
+        "{diff}"
+    );
+    assert_eq!(diff["data"]["added"], json!([]));
+    // Nothing in the repository moved: not HEAD, not the index, not the
+    // uncommitted change.
+    assert_eq!(git(&work, &["rev-parse", "HEAD~1"]), first);
+    assert_eq!(git(&work, &["status", "--porcelain"]), status);
+    assert_eq!(fs::read_to_string(&pipeline).unwrap(), uncommitted);
+}
+
+#[test]
+fn build_at_a_revision_reads_a_graph_dependency_at_its_locked_commit_and_skips_a_tool() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    // The consumer conforms to TLOAD in the dependency's locked commit and
+    // also declares a tool-only dependency that is not checked out.
+    cross_project_fixture(root, "PTO-INST-TILE-TLOAD");
+    let manifest = fs::read_to_string(root.join("ndf.yaml")).unwrap();
+    fs::write(
+        root.join("ndf.yaml"),
+        format!("{manifest}  tool:\n    path: tools/tool\n    graph: false\n"),
+    )
+    .unwrap();
+    let lock = fs::read_to_string(root.join("ndf.lock")).unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        format!(
+            "{lock}  tool:\n    uri: https://example.invalid/tool.git\n    revision: {}\n    path: tools/tool\n",
+            "0123456789abcdef".repeat(3)[..40].to_owned()
+        ),
+    )
+    .unwrap();
+    repository_at(root);
+    git(root, &["add", "docs", "ndf.yaml", "ndf.lock"]);
+    git(root, &["commit", "-qm", "consumer"]);
+    // The dependency's checkout moves past the locked commit and drops TLOAD.
+    let dependency = root.join("deps/pto-spec");
+    fs::write(
+        dependency.join("asl/contracts.asl"),
+        "// NDF-BEGIN: PTO-CONTRACT-001\n// ndf: kind=contract level=L1 layer=architecture status=accepted\n// The released architecture contract is authoritative.\n// NDF-END: PTO-CONTRACT-001\n",
+    )
+    .unwrap();
+    git(&dependency, &["commit", "-qam", "drop TLOAD"]);
+    let root_argument = root.to_string_lossy().into_owned();
+    let output = root.join("graph.sqlite").to_string_lossy().into_owned();
+
+    // The work tree cannot be built: the dependency is not at its lock.
+    let (_, payload) = ndf(
+        root,
+        &["build", "--root", &root_argument, "--output", &output],
+    );
+    assert_eq!(payload["ok"], false);
+    assert!(
+        payload["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("NDF-DEP-003"),
+        "{payload}"
+    );
+    // The commit can: TLOAD is read from the locked commit's objects, the
+    // tool is not looked for.
+    let data = build_data(
+        root,
+        &[
+            "build",
+            "--root",
+            &root_argument,
+            "--revision",
+            "HEAD",
+            "--output",
+            &output,
+        ],
+    );
+    assert_eq!(data["node_count"], 2, "{data}");
+}
+
+#[test]
+fn build_at_a_revision_refuses_what_is_not_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("repository");
+    repository_at(&root);
+    fs::write(root.join("README.md"), "Before the project.\n").unwrap();
+    git(&root, &["add", "README.md"]);
+    git(&root, &["commit", "-qm", "before"]);
+    fs::write(
+        root.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: fixture\nroots: []\nid_prefixes: [REQ]\ndomains: []\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    git(&root, &["add", "ndf.yaml", "ndf.lock"]);
+    git(&root, &["commit", "-qm", "project"]);
+    let outside = directory.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::copy(root.join("ndf.yaml"), outside.join("ndf.yaml")).unwrap();
+    fs::copy(root.join("ndf.lock"), outside.join("ndf.lock")).unwrap();
+    let output = directory
+        .path()
+        .join("graph.sqlite")
+        .to_string_lossy()
+        .into_owned();
+
+    for (project, revision, code) in [
+        (&root, "no-such-revision", "NDF-REV-001"),
+        (&root, "--help", "NDF-REV-001"),
+        (&root, "HEAD~1", "NDF-REV-002"),
+        (&outside, "HEAD", "NDF-REV-001"),
+    ] {
+        let project_argument = project.to_string_lossy().into_owned();
+        let (_, payload) = ndf(
+            project,
+            &[
+                "build",
+                "--root",
+                &project_argument,
+                &format!("--revision={revision}"),
+                "--output",
+                &output,
+            ],
+        );
+        assert_eq!(payload["ok"], false, "{revision}: {payload}");
+        assert!(
+            payload["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(code),
+            "{revision}: {payload}"
+        );
+    }
+}

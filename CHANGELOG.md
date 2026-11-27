@@ -23,6 +23,11 @@ All notable changes to NDF are documented here.
   `Decided by` facts), stops a trace at them, keeps their files out of the
   overview and outline, and offers the `affects` view in a project with ADRs.
   `--group attribute:<key>` groups clauses by an attribute's value.
+  `ndf build --revision REV` builds the project as it was at a Git revision,
+  read from the repository's objects without touching its index or work tree;
+  graph dependencies are read at their locked commits from their checkouts'
+  objects, tool-only dependencies are not verified (`NDF-REV-001` to
+  `NDF-REV-003`).
   `scripts/check-markdown-parity` compares two `ndf` binaries on Markdown
   projects byte for byte.
 - `ndf diagram` emits one document as a diagram graph document (`--format

@@ -49,6 +49,11 @@ pub enum Command {
         /// Off by default; an index built with it is not a release input.
         #[arg(long, value_enum)]
         discover: Vec<DiscoverSource>,
+        /// Build the project as it was at this Git revision (a tag, a
+        /// branch, a commit), read from the repository's objects; the work
+        /// tree is not read or written. Not a release build: see the README.
+        #[arg(long, value_name = "REV")]
+        revision: Option<String>,
     },
     Check {
         #[arg(long)]

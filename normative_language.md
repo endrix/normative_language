@@ -496,7 +496,10 @@ A dependency declaration is tool-only by default. Set `graph: true` only when
 the dependency publishes an `ndf.yaml` project whose nodes are valid external
 relationship targets. The compiler still verifies the exact revision and
 cleanliness of every tool-only dependency, but it loads and validates a
-read-only external graph only for explicitly marked graph dependencies.
+read-only external graph only for explicitly marked graph dependencies. A
+build of an earlier Git revision (`ndf build --revision`) reads each graph
+dependency at its locked commit from the objects of its checkout and does not
+verify tool-only dependencies; it is not a release build.
 
 Legacy syntax is accepted only through named adapters. The DavinciOO adapter
 maps `kind=req`, `level=must`, `layer=L1`, and `status=stable` to canonical

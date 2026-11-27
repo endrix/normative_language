@@ -79,6 +79,31 @@ invalid watch contract, `NDF-XREF-002` a missing conformance target,
 `NDF-XREF-003` an undeclared graph namespace, and `NDF-XREF-004` a watched
 identity that has appeared.
 
+### Building an earlier revision
+
+`ndf build --revision REV` builds the project as it was at a Git revision (a
+tag, a branch, a commit, `HEAD~3`), so two releases can be compared with
+`ndf diff` without checking either out:
+
+```bash
+ndf build --root . --revision v0.59.0 --output before.sqlite
+ndf build --root . --output after.sqlite
+ndf diff before.sqlite after.sqlite
+```
+
+The project's files are read from the repository's objects into a temporary
+directory through a private index file. The repository's index, work tree and
+refs are not written, and uncommitted changes play no part, so the index is the
+one a clean checkout of that commit builds, semantic hash included. The answer
+adds the commit as `revision`. A graph dependency is read at the commit that
+revision's `ndf.lock` pins, from the objects of its local checkout, wherever
+that checkout's HEAD is now. A tool-only dependency is not read by a build and
+an old revision has no checkout of it, so it is not verified: a build at a
+revision is not a release build. `NDF-REV-001` reports a revision the
+repository does not have (or a root outside a work tree), `NDF-REV-002` a
+revision at which the project had no `ndf.yaml`, and `NDF-REV-003` a locked
+dependency commit its checkout does not have yet.
+
 ### Diagrams
 
 `ndf diagram` emits one unit of a project as the graph document a diagram
