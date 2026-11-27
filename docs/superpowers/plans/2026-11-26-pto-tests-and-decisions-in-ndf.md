@@ -6,7 +6,8 @@ same day: tests reach the index through an opt-in **discovery switch**
 
 **Progress (2026-11-27):** phases 0 to 4 are done: normative_language on
 `feat/pto-evidence`, ndf-ide on its own `feat/pto-evidence` (both local, not
-pushed). Phase 5 is next. Details in the outcome sections at the end.
+pushed). In phase 5, 5.1 and 5.3 are done. 5.2 is blocked on decision D5
+(see "Phase 5 outcome"). Details in the outcome sections at the end.
 
 **Goal:** ndf-ide shows, for a PTO-SPEC clause, which tests verify it, of
 which kind, and which decisions (ADRs) changed it. Its coverage view then
@@ -159,6 +160,7 @@ pto-spec. ndf therefore finds the tests itself, but only when asked.
 | **D2** | ADRs are `.md` files, and the extension decides the adapter, so they would reach the Markdown parser. How should they be routed? | **An optional manifest key `adapters: [{glob, adapter}]`.** Absent, dispatch is unchanged. This is a new manifest field in our fork; upstream must accept it before pto-spec can use it. The alternative is to defer ADRs. Sniffing file content inside Markdown dispatch is rejected because it touches the Markdown path. |
 | **D3** | `affected_units` names unit (`source`) nodes. The NDF spec says "Consumers MUST target instruction, state, or contract identities, not unit provenance nodes." Should those edges be allowed? | **Allow `affects` from a decision to a unit.** The ADR names the unit, and the spec rule is about conforming downstream projects. Alternatives: expand each unit into its instructions and contracts (larger, and guesses intent), or drop unit targets. |
 | **D4** | The coverage report gains new fields for Markdown projects too (additive). Is that acceptable? | **Yes.** The alternative is to put the new fields behind `--evidence` so Markdown output stays byte-identical. |
+| **D5** | `ndf diff` sees no change inside an ASL unit (a `source` node without a body; attributes are not compared), so 5.2 would report nothing for #431. How should a unit's change be seen? | **A digest of the unit's ASL text as an attribute, compared by `semantic_diff` where present**, drawn by `ndf diagram --since <index>` as badges. The PTO build output gains one attribute per unit; Markdown output does not change. Alternatives: drop 5.2, or diff the ASL text in ndf-ide outside ndf. |
 
 **Taken so far (2026-11-26):**
 - **D1** as recommended, when you said "start it", since phase 1 needs it.
@@ -350,12 +352,13 @@ in section 3 says.
 
 ### Phase 5 — Generic ndf-ide improvements (independent, opt-in)
 
-- [ ] **5.1** `ndf diagram --group attribute:<key>`, for example `surface`
+- [x] **5.1** `ndf diagram --group attribute:<key>`, for example `surface`
       (arch, block, scalar, tile; ndf stores it on 1,631 pto-spec nodes).
       ndf-ide's `ndf.groupBy` gains that value. On pto-spec the refinement
       ladder has a layer for only 477 of 2,139 nodes, so this is the useful
       grouping there.
-- [ ] **5.2** ndf-ide **NDF: Show Changes Since…**. It asks for a commit or
+- [ ] **5.2** *(blocked on D5, see "Phase 5 outcome")* ndf-ide
+      **NDF: Show Changes Since…**. It asks for a commit or
       tag, builds that revision's index from a detached temporary worktree,
       runs the existing `ndf diff BEFORE AFTER`, and paints the results:
       - added, modified and moved clauses are painted through the same overlay
@@ -363,7 +366,7 @@ in section 3 says.
       - removed clauses are listed in the output channel.
 
       No ndf change is needed.
-- [ ] **5.3** ndf-ide **NDF: Go to Clause…**: a quick pick over `ndf query`
+- [x] **5.3** ndf-ide **NDF: Go to Clause…**: a quick pick over `ndf query`
       results by ID or title, which opens the clause's document with the
       clause selected.
 
@@ -699,4 +702,78 @@ render check and a transform test), once you approve touching ndf-ide.
 - **Parity:** 663 outputs, 0 differ.
 - **Gates:** fmt, clippy `-D warnings`, 159 workspace tests and the release
   build all pass.
+
+## Phase 5 outcome (2026-11-27)
+
+**5.1, grouping by an attribute.**
+- **normative_language `4738665`:** `ndf diagram --group attribute:<key>`
+  puts the unit's clauses into one container per value of the attribute, and
+  the outline follows. A clause without the attribute stays at the root of
+  the diagram; in the outline it is grouped under `no <key>`. The argument
+  parser refuses a malformed group: an empty key, or one with characters
+  outside `a-z0-9_-`.
+- **ndf-ide `ebaa93f`:** `ndf.groupBy` gains `attribute`, and the new
+  setting `ndf.groupAttribute` names the key. Without a valid key, the
+  diagram falls back to the refinement ladder.
+- **On pto-spec:** grouped by `attribute:surface`, the `depends-on` trace of
+  `PTO-BLOCK-B-IOT` reads arch 77, block 172, scalar 494 and tile 217.
+- **Tests:** 2 diagram tests, 1 CLI test and 1 ndf-ide test.
+
+**5.3, Go to Clause (ndf-ide `39f4e81`).**
+- **What it does:** a quick pick of every clause of the project, by ID,
+  title or file.
+- **Where the list comes from:** an index that `ndf build` writes to a
+  temporary folder, with the sources `ndf.discover` names, read back with
+  `ndf export`. Nothing is written into the project.
+- **How the clause is shown:** it opens in its document's diagram as the
+  unit, and the platform's existing `refreshDiagramModel` `reveal` selects
+  and centres it.
+- **The reveal label:** the platform finds a node by the label `ndf` gives
+  it, which is not always the title; a PTO instruction is labelled by its
+  mnemonic. So the label is read from `ndf diagram` first.
+- **Tests and ADRs:** neither is a document, so they open as text at their
+  record.
+- **Changes needed:** none in ndf or Dialogram.
+- **On pto-spec:** 2,139 entries in 0.6 s, or 6,808 in 1.4 s with tests and
+  ADRs.
+- **Tests:** 8 ndf-ide tests, two of them against the real `ndf`.
+
+The plan's `ndf query` would not do here: its `field=value` expressions
+cannot list every node, while `ndf export` lists all of them with their
+files and lines.
+
+**5.2, Show Changes Since: not built.** It rests on `ndf diff`, and on
+pto-spec `ndf diff` cannot see the changes that matter.
+- **Measured with this branch's ndf:** #431 (`f9deec375`) changed
+  1,870 `.asl` files (9,091 lines).
+  - We built its parent (`7573753b9`) and itself from `git archive` copies.
+  - `ndf diff` reports 0 added, 0 modified, 0 moved and 0 edges.
+  - The reason: an ASL unit is a `source` node without a body, and
+    `semantic_diff` does not compare attributes.
+  - The feature would therefore tell a pto-spec reviewer that nothing
+    changed.
+- **Two further findings:**
+  - **Old revisions need the `tools/ndf` checkout.** pto-spec declares it
+    as a dependency that must be a Git checkout (`NDF-DEP-001`), and
+    `git archive` does not include submodules. An old revision is therefore
+    built from an archive with that path linked to the live checkout.
+    A `git worktree add`, by contrast, writes under pto-spec's `.git`.
+  - **The overlay has room for one source only.** The platform's status
+    source takes a single source per profile (`DiagramProfile.statusSource`),
+    so changes would replace coverage. A second source is a Dialogram API
+    change, and ndf-ide runs on the *installed* Dialogram extension
+    (`extensionDependencies`), so using it means reinstalling Dialogram too.
+
+**D5 (open):** how a PTO unit's change is seen. Recommended:
+- **What the adapter records:** the PTO ASL adapter stores a digest of each
+  unit's ASL text as an attribute.
+- **What the diff compares:** `semantic_diff` compares that attribute where
+  it is present, so the Markdown diff is unchanged. The default PTO build
+  output then gains one attribute per unit; the parity corpus's PTO entries
+  change, and the Markdown ones do not.
+- **How changes are drawn:** `ndf diagram --since <index>` draws added,
+  modified and moved clauses as badges with a "Changed since" fact, and
+  counts the removed ones in the facts. This needs no Dialogram change.
+- **How the old revision is built:** ndf-ide builds it from `git archive`
+  with the dependency linked, as above.
 
