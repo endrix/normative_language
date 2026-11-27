@@ -31,6 +31,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::CompilerError;
+use crate::adapters::pto_adr::is_pto_decision;
 use crate::adapters::pto_asl::{
     asl_declarations, display_title, implied_definitions, instruction_contract,
 };
@@ -58,6 +59,11 @@ pub const VIEWS: &[(&str, &str)] = &[
     ("verifies", "Verification"),
     ("depends-on", "Dependencies"),
 ];
+
+/// The view offered besides `VIEWS` in a project that has PTO-SPEC's
+/// decisions (`--discover pto-adrs`): what each clause's ADRs are, and what
+/// each ADR affects.
+pub const DECISION_VIEW: (&str, &str) = ("affects", "Decisions");
 
 /// Edge types whose direction carries no meaning, drawn without an arrowhead.
 const UNDIRECTED_EDGE_TYPES: &[&str] = &["conflicts-with", "couples-with"];
@@ -489,6 +495,8 @@ struct Project<'a> {
     used: UsedValues,
     /// How the diagram groups clauses, which the outline follows.
     group: GroupBy,
+    /// The views every unit offers (`meta.views`).
+    views: Value,
 }
 
 /// The values a project's clauses already give the free-text fields.
@@ -570,7 +578,17 @@ impl<'a> Project<'a> {
             used.domains.extend(node.domain.clone());
             used.owners.extend(node.owner.clone());
         }
+        // A project with PTO-SPEC's decisions offers their trace as well; any
+        // other offers exactly what it always did.
+        let mut views = views_meta();
+        if graph.nodes.iter().any(is_pto_decision)
+            && let Value::Array(list) = &mut views
+        {
+            let (id, label) = DECISION_VIEW;
+            list.push(json!({ "id": id, "label": label }));
+        }
         Ok(Self {
+            views,
             files: FileIndex::new(&root),
             domains: request.manifest.domains.clone(),
             used,
@@ -756,12 +774,19 @@ impl<'a> Project<'a> {
         let tested: BTreeSet<&NodeId> = foreign
             .iter()
             .copied()
-            .filter(|id| self.verifies_only(id, &edges, &clause_ids))
+            .filter(|id| self.points_only(id, &edges, &clause_ids, is_pto_test, "verifies"))
+            .collect();
+        // So is a PTO ADR that only affects clauses of this one: its history.
+        let decided: BTreeSet<&NodeId> = foreign
+            .iter()
+            .copied()
+            .filter(|id| self.points_only(id, &edges, &clause_ids, is_pto_decision, "affects"))
             .collect();
         // A set: a source file is one link however many of its lines say
         // they implement the clause, each its own edge.
         let mut implementers: BTreeMap<&NodeId, BTreeSet<&NodeId>> = BTreeMap::new();
         let mut verifiers: BTreeMap<&NodeId, BTreeSet<&NodeId>> = BTreeMap::new();
+        let mut deciders: BTreeMap<&NodeId, BTreeSet<&NodeId>> = BTreeMap::new();
         let edges: Vec<&Edge> = edges
             .into_iter()
             .filter(|edge| {
@@ -769,6 +794,8 @@ impl<'a> Project<'a> {
                     &mut implementers
                 } else if tested.contains(&edge.source) {
                     &mut verifiers
+                } else if decided.contains(&edge.source) {
+                    &mut deciders
                 } else {
                     return true;
                 };
@@ -776,7 +803,7 @@ impl<'a> Project<'a> {
                 false
             })
             .collect();
-        foreign.retain(|id| !folded.contains(id) && !tested.contains(id));
+        foreign.retain(|id| !folded.contains(id) && !tested.contains(id) && !decided.contains(id));
 
         let mut nodes = Vec::with_capacity(clauses.len() + foreign.len());
         let mut scopes = Scopes::default();
@@ -795,6 +822,9 @@ impl<'a> Project<'a> {
             }
             if let Some(by) = verifiers.get(&clause.id) {
                 self.fold_tests(&mut node, by);
+            }
+            if let Some(by) = deciders.get(&clause.id) {
+                self.fold_decisions(&mut node, by);
             }
             // What the clause obliges, in its own sentence, on its card.
             if let Some(rule) = rule_sentence(&clause.body) {
@@ -917,11 +947,12 @@ impl<'a> Project<'a> {
         while let Some(id) = queue.pop_front() {
             // A PTO test reached from a clause is evidence for it, and a
             // leaf: through the other clauses it verifies, and their tests,
-            // one instruction's verifies trace reached 2,047 nodes.
+            // one instruction's verifies trace reached 2,047 nodes. A PTO ADR
+            // is a leaf the same way: one affects hundreds of units.
             if !seeds.contains(id)
                 && self
                     .find_node(id)
-                    .is_some_and(|(_, node)| is_pto_test(node))
+                    .is_some_and(|(_, node)| folds_onto_clauses(node))
             {
                 continue;
             }
@@ -1107,19 +1138,19 @@ impl<'a> Project<'a> {
             .collect();
 
         let mut meta = self.unit_meta(self.id, self.id, &self.absolute(MANIFEST_FILE));
-        let tests = self
-            .graph
-            .nodes
-            .iter()
-            .filter(|node| is_pto_test(node))
-            .count();
+        let count = |is: fn(&Node) -> bool| self.graph.nodes.iter().filter(|node| is(node)).count();
+        let tests = count(is_pto_test);
+        let decisions = count(is_pto_decision);
         let mut facts = vec![
             json!({ "label": "Project", "value": self.id }),
             json!({ "label": "Documents", "value": self.listed_documents().count().to_string() }),
-            json!({ "label": "Clauses", "value": self.graph.nodes.iter().filter(|node| node.kind != NodeKind::Document && !is_pto_test(node)).count().to_string() }),
+            json!({ "label": "Clauses", "value": self.graph.nodes.iter().filter(|node| node.kind != NodeKind::Document && !folds_onto_clauses(node)).count().to_string() }),
         ];
         if tests > 0 {
             facts.push(json!({ "label": "Tests", "value": tests.to_string() }));
+        }
+        if decisions > 0 {
+            facts.push(json!({ "label": "Decisions", "value": decisions.to_string() }));
         }
         facts.push(json!({ "label": "Edges", "value": self.graph.edges.len().to_string() }));
         meta.insert("facts".to_owned(), Value::Array(facts));
@@ -1214,7 +1245,7 @@ impl<'a> Project<'a> {
             }
         }
         meta.insert("facts".to_owned(), facts);
-        meta.insert("views".to_owned(), views_meta());
+        meta.insert("views".to_owned(), self.views.clone());
         if editable {
             // The fields a panel edits in place (`updateNodeParameter`): the
             // canonical ones, each with its value or empty when unset.
@@ -1258,17 +1289,24 @@ impl<'a> Project<'a> {
                 })
     }
 
-    /// Whether `id`, outside the document, is a PTO test whose every edge in
-    /// the document is a `verifies` into one of its clauses.
-    fn verifies_only(&self, id: &NodeId, edges: &[&Edge], clause_ids: &BTreeSet<&NodeId>) -> bool {
-        self.find_node(id)
-            .is_some_and(|(_, node)| is_pto_test(node))
+    /// Whether `id`, outside the document, is a node `is` says (a PTO test,
+    /// a PTO ADR) whose every edge in the document is an `edge_type` into one
+    /// of its clauses.
+    fn points_only(
+        &self,
+        id: &NodeId,
+        edges: &[&Edge],
+        clause_ids: &BTreeSet<&NodeId>,
+        is: fn(&Node) -> bool,
+        edge_type: &str,
+    ) -> bool {
+        self.find_node(id).is_some_and(|(_, node)| is(node))
             && edges
                 .iter()
                 .filter(|edge| &edge.source == id || &edge.target == id)
                 .all(|edge| {
                     &edge.source == id
-                        && edge.edge_type == "verifies"
+                        && edge.edge_type == edge_type
                         && clause_ids.contains(&edge.target)
                 })
     }
@@ -1304,14 +1342,37 @@ impl<'a> Project<'a> {
     /// counts them by kind ("3 execution, 2 fault") and lists them that way,
     /// each opening its test file at its record.
     fn fold_tests(&self, node: &mut DiagramNode, tests: &BTreeSet<&NodeId>) {
-        // (kind, id, where the test is): sorted by kind, then id.
-        let mut entries: Vec<_> = tests
+        self.fold_records(node, tests, "test_kind", ("test", "tests"), "Verified by");
+    }
+
+    /// Put the PTO ADRs folded into a clause on its node, as tests are: a
+    /// count among its badges (`2 ADRs`), and a `Decided by` fact counting
+    /// them by status ("1 accepted, 1 superseded") and listing them that way,
+    /// each opening its ADR at its record.
+    fn fold_decisions(&self, node: &mut DiagramNode, decisions: &BTreeSet<&NodeId>) {
+        self.fold_records(node, decisions, "adr_status", ("ADR", "ADRs"), "Decided by");
+    }
+
+    /// Fold records of one sort into a clause: a badge counting them
+    /// (`noun`, singular and plural), and a fact `label` that counts them by
+    /// the attribute `kind_key` and lists them by it, then by id, each as
+    /// `kind [ID](file#Lline): title`.
+    fn fold_records(
+        &self,
+        node: &mut DiagramNode,
+        records: &BTreeSet<&NodeId>,
+        kind_key: &str,
+        noun: (&str, &str),
+        label: &str,
+    ) {
+        // (kind, id, where the record is): sorted by kind, then id.
+        let mut entries: Vec<_> = records
             .iter()
             .map(|&id| {
                 let found = self.find_node(id);
                 let kind = found
-                    .and_then(|(_, test)| test.attributes.get("test_kind"))
-                    .map_or("test", String::as_str);
+                    .and_then(|(_, record)| record.attributes.get(kind_key))
+                    .map_or(noun.0, String::as_str);
                 (kind, id, found)
             })
             .collect();
@@ -1331,27 +1392,27 @@ impl<'a> Project<'a> {
         let lines = entries.iter().map(|(kind, id, found)| {
             let name = id.local_id();
             let link = match found {
-                // The test's own record, where its file says what it checks.
-                Some((root, test)) => format!(
+                // The record itself, where its file says what it is.
+                Some((root, record)) => format!(
                     "[`{name}`]({}#L{})",
-                    link_path(Path::new(&absolute_in(root, &test.source.path))),
-                    test.source.line
+                    link_path(Path::new(&absolute_in(root, &record.source.path))),
+                    record.source.line
                 ),
                 None => format!("`{name}`"),
             };
             match found
-                .map(|(_, test)| test.title.trim())
+                .map(|(_, record)| record.title.trim())
                 .filter(|title| !title.is_empty())
             {
                 Some(title) => format!("- {kind} {link}: {title}"),
                 None => format!("- {kind} {link}"),
             }
         });
-        let count = tests.len();
+        let count = records.len();
         fold_into(
             node,
-            format!("{count} test{}", if count == 1 { "" } else { "s" }),
-            "Verified by",
+            format!("{count} {}", if count == 1 { noun.0 } else { noun.1 }),
+            label,
             std::iter::once(summary)
                 .chain(lines)
                 .collect::<Vec<_>>()
@@ -1509,7 +1570,7 @@ impl<'a> Project<'a> {
             json!([{ "name": "document" }, { "name": "ndf", "arguments": arguments }]),
         );
         meta.insert("facts".to_owned(), Value::Array(facts));
-        meta.insert("views".to_owned(), views_meta());
+        meta.insert("views".to_owned(), self.views.clone());
         let diagnostics: Vec<&Diagnostic> = self
             .graph
             .diagnostics
@@ -1698,7 +1759,7 @@ impl<'a> Project<'a> {
         meta.insert("title".to_owned(), Value::String(title.to_owned()));
         meta.insert("file".to_owned(), Value::String(file.to_owned()));
         meta.insert("project".to_owned(), Value::String(self.id.to_owned()));
-        meta.insert("views".to_owned(), views_meta());
+        meta.insert("views".to_owned(), self.views.clone());
         // A view not drawn from a Markdown document (the project overview, an
         // ASL unit) is one ndf-sidecar cannot write to: the platform offers no
         // palette and no editing items on it.
@@ -2365,13 +2426,19 @@ fn stem_document<'a>(path: &str, nodes: impl Iterator<Item = &'a Node>) -> Docum
 }
 
 /// Whether a file of these nodes is listed: unless all its clauses, and it
-/// has some, are PTO tests.
+/// has some, are PTO tests or ADRs.
 fn listed(nodes: &[&Node]) -> bool {
     let mut clauses = nodes
         .iter()
         .filter(|node| node.kind != NodeKind::Document)
         .peekable();
-    clauses.peek().is_none() || !clauses.all(|node| is_pto_test(node))
+    clauses.peek().is_none() || !clauses.all(|node| folds_onto_clauses(node))
+}
+
+/// Whether `node` is drawn on the clauses it points at rather than beside
+/// them: a PTO test (evidence) or a PTO ADR (history).
+fn folds_onto_clauses(node: &Node) -> bool {
+    is_pto_test(node) || is_pto_decision(node)
 }
 
 /// Whether `node` is a PTO-SPEC AVS test (`pto_entity=test`): evidence for

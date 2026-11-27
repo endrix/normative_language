@@ -508,8 +508,11 @@ PTO adapter 在不改变 ASL 语义的前提下暴露五类分型身份：ASL un
 指令通过 `defined-in` 连接到 unit；状态通过 `defined-in` 连接到同文件
 unit，并由反向 `owns-state` 边表示所有关系。消费者必须指向指令、状态或
 contract 身份，不能把 unit provenance 节点作为符合性目标。测试文件在项目
-roots 包含它们时读取，或在显式使用 `--discover pto-tests` 时读取；带该
-标志构建的索引不是发布输入。
+roots 包含它们时读取，或在显式使用 `--discover pto-tests` 时读取。PTO-SPEC
+的架构决策记录（ADR）在显式使用 `--discover pto-adrs` 时由 `pto-adr` adapter
+读取：每条记录是一个 `decision` 节点，以 `affects` 边指向其列出的每个
+clause 或 unit，并以 `supersedes` 边指向其取代的每个 ADR。带任一标志构建的
+索引都不是发布输入。
 
 PTO 状态记录严格采用以下创作形态：
 

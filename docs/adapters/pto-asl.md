@@ -134,6 +134,57 @@ them rather than beside them:
 
 A test clause of a Markdown document is drawn as before.
 
+## Decision records
+
+PTO-SPEC records why and when a rule changed in architecture decision records
+(ADRs): `docs/status/decisions/ADR-*.md`, each with a JSON front matter
+between its first two `---` lines. They are Markdown files, and PTO-SPEC's
+`ndf.yaml` does not declare them, so the `pto-adr` adapter reads them only
+when asked with `--discover pto-adrs` (on `ndf build`, `ndf check` and
+`ndf diagram`). The files in that folder named `ADR-*.md` whose front matter
+opens a JSON object are read, unless the declared roots already match them;
+`0000-template.md` and other files are not. As with tests, an index built
+with the flag is not a release input.
+
+Only the front matter is read. The prose below it is history and gives no
+semantics. A record gives one node:
+
+| ADR field | NDF |
+| --- | --- |
+| `id`, `title` | id and title; the span is the line `id` is written on |
+| `status` | `accepted` → `active`, `superseded` → `superseded`, `draft` → `draft`, `rejected` → `retired`; the ADR's own word is kept as `adr_status` |
+| `affected_ndf`, `affected_units` | one `affects` edge to each identity, a clause named in both lists once |
+| `supersedes` | one `supersedes` edge to each ADR |
+| `title_zh`, `created`, `accepted`, `superseded`, `baseline`, `release_impact`, `implementation_issue` | attributes of the same name, when they are strings |
+| `release_boundary`, `interface_change` | attributes `true` or `false`, when present |
+| `target_releases`, `resolves`, `legacy_ids` | attributes, comma-joined, when not empty |
+
+The node is `kind=decision` with `pto_entity=decision` and owner `pto-spec`.
+`superseded_by` is the inverse of a later record's `supersedes` and gives no
+edge. `affects` reaches unit (`source`) nodes as well as clauses, because an
+ADR names the units it changed. The rule that consumers target instruction,
+state or contract identities is about conforming projects, not about the
+project's own history.
+
+An ADR may name an identity the project no longer has. PTO-SPEC allows this
+for a release-boundary ADR (`release_boundary: true`), which may name what
+existed at its baseline. Such a target gets no edge, and the decision keeps it
+in its `unresolved_targets` attribute. For any other ADR it is the warning
+`NDF-ADR-002`. On PTO-SPEC at `a89a53d48` the 121 ADRs give 9,891 `affects`
+edges (to 4,231 clauses and 5,660 units) and 20 `supersedes` edges; the 101
+targets the tree no longer has all belong to release-boundary ADRs.
+
+In `ndf diagram` an ADR is folded into what it affects, the way a test is:
+- **Document diagrams:** a clause or unit counts its ADRs among its badges
+  (`2 ADRs`). It lists them in a `Decided by` fact, counted by status
+  (`1 accepted, 1 superseded`), each linked to its record.
+- **`--view affects`:** offered as *Decisions* by every unit of a project that
+  has ADRs. A clause's trace draws its ADRs and stops at them; an ADR's trace
+  draws what it affects.
+- **Overview and outline:** ADR files are documents, drawn when opened, but
+  the overview and outline don't list them. The overview counts them in a
+  `Decisions` fact.
+
 ## Diagnostics
 
 | Code | Failure |
@@ -145,6 +196,8 @@ A test clause of a Markdown document is drawn as before.
 | `NDF-ASL-008` | Invalid or duplicate state metadata |
 | `NDF-ASL-009` | Invalid state owner, member, dependency, or cycle |
 | `NDF-ASL-010` | Invalid test record or scaffold, more than one in a file, or a test record inside an NDF region |
+| `NDF-ADR-001` | Invalid ADR record: no JSON front matter, a missing or mistyped `id`, `title`, `status`, `affected_ndf`, `affected_units` or `supersedes`, an unknown status, or an id or target that is not an NDF identity |
+| `NDF-ADR-002` | Warning: an ADR that is not on a release boundary names an identity the project does not have |
 
 A duplicate test identity is `NDF-ID-001`, and a requirement no node answers
 is `NDF-EDGE-001`, as for any other source.

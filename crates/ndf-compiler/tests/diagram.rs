@@ -1525,3 +1525,194 @@ fn test_files_are_documents_the_overview_and_outline_do_not_list() {
         )
     );
 }
+
+fn badges(document: &GraphDocument, local_id: &str) -> Vec<String> {
+    let node = document
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == format!("node:scope:root:{local_id}"))
+        .unwrap_or_else(|| panic!("{local_id} is drawn"));
+    node.meta["badges"]
+        .as_array()
+        .map(|badges| {
+            badges
+                .iter()
+                .map(|badge| badge["text"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn fact(document: &GraphDocument, local_id: &str, label: &str) -> Option<String> {
+    let node = document
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == format!("node:scope:root:{local_id}"))?;
+    node.meta["facts"]
+        .as_array()?
+        .iter()
+        .find(|fact| fact["label"] == label)
+        .map(|fact| fact["value"].as_str().unwrap().to_owned())
+}
+
+fn view_ids(document: &GraphDocument) -> Vec<String> {
+    document.graph.meta["views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|view| view["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_pto_adr_that_only_affects_is_a_count_on_its_clauses() {
+    let both = [Discovery::PtoTests, Discovery::PtoAdrs];
+    let document = pto_diagram("asl/widget.asl", None, None, &both);
+    let tests_only = pto_diagram("asl/widget.asl", None, None, &[Discovery::PtoTests]);
+
+    // No ADR is drawn: the drawing is the one the tests alone give.
+    assert_eq!(drawn(&document), drawn(&tests_only));
+    assert_eq!(document.graph.edges, tests_only.graph.edges);
+
+    // The contract counts its two ADRs after its tests, and lists them by
+    // status, each linked to its record.
+    assert_eq!(
+        badges(&document, "PTO-TILE-WIDGET-CONTRACT-001"),
+        ["L1", "2 tests", "2 ADRs"]
+    );
+    let decided = fact(&document, "PTO-TILE-WIDGET-CONTRACT-001", "Decided by").unwrap();
+    let lines: Vec<&str> = decided.lines().collect();
+    assert_eq!(lines[0], "1 accepted, 1 superseded");
+    assert!(
+        lines[1].starts_with("- accepted [`ADR-TILE-0002`](")
+            && lines[1].ends_with(
+                "/docs/status/decisions/ADR-TILE-0002-widget-and-gadget.md#L3): A gadget accepts what a widget publishes"
+            ),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].starts_with("- superseded [`ADR-TILE-0001`]("),
+        "{}",
+        lines[2]
+    );
+    assert_eq!(lines.len(), 3);
+    // The unit an ADR names counts it too.
+    assert_eq!(badges(&document, "PTO-TILE-WIDGET"), ["1 ADR"]);
+    // Every unit offers the decisions' trace, since the project has ADRs.
+    assert_eq!(
+        view_ids(&document),
+        ["refines", "verifies", "depends-on", "affects"]
+    );
+    assert_eq!(view_ids(&tests_only), ["refines", "verifies", "depends-on"]);
+}
+
+#[test]
+fn an_affects_trace_draws_the_adrs_and_stops_at_them() {
+    let adrs = [Discovery::PtoAdrs];
+    // From a clause: its two ADRs, and not what else the accepted one affects.
+    let clause = pto_diagram(
+        "asl/widget.asl",
+        Some("PTO-TILE-WIDGET-CONTRACT-001"),
+        Some("affects"),
+        &adrs,
+    );
+    assert_eq!(
+        drawn(&clause),
+        BTreeSet::from(
+            [
+                "ADR-TILE-0001",
+                "ADR-TILE-0002",
+                "PTO-TILE-WIDGET-CONTRACT-001"
+            ]
+            .map(str::to_owned)
+        )
+    );
+    assert_eq!(clause.graph.edges.len(), 2);
+
+    // From an ADR: everything it affects, and the other ADRs on those
+    // clauses, as leaves (the trace runs both ways).
+    let decision = pto_diagram(
+        "docs/status/decisions/ADR-TILE-0002-widget-and-gadget.md",
+        Some("ADR-TILE-0002"),
+        Some("affects"),
+        &adrs,
+    );
+    assert_eq!(
+        drawn(&decision),
+        BTreeSet::from(
+            [
+                "ADR-TILE-0001",
+                "ADR-TILE-0002",
+                "PTO-TILE-GADGET-CONTRACT-001",
+                "PTO-TILE-WIDGET",
+                "PTO-TILE-WIDGET-CONTRACT-001",
+            ]
+            .map(str::to_owned)
+        )
+    );
+}
+
+#[test]
+fn adr_files_are_documents_the_overview_and_outline_do_not_list() {
+    let declared = pto_diagram("ndf.yaml", None, None, &[]);
+    let discovered = pto_diagram(
+        "ndf.yaml",
+        None,
+        None,
+        &[Discovery::PtoTests, Discovery::PtoAdrs],
+    );
+
+    // The same overview, but for the decisions' trace each unit offers.
+    assert_eq!(discovered.hierarchy, declared.hierarchy);
+    assert_eq!(drawn(&discovered), drawn(&declared));
+    assert_eq!(discovered.graph.edges, declared.graph.edges);
+    let without_views = |document: &GraphDocument| {
+        let mut nodes = document.graph.nodes.clone();
+        for node in &mut nodes {
+            node.meta.remove("views");
+        }
+        nodes
+    };
+    assert_eq!(without_views(&discovered), without_views(&declared));
+    assert_eq!(
+        view_ids(&discovered).last().map(String::as_str),
+        Some("affects")
+    );
+    let facts: Vec<(&str, &str)> = discovered.graph.meta["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fact| {
+            (
+                fact["label"].as_str().unwrap(),
+                fact["value"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("Project", "pto-spec"),
+            ("Documents", "2"),
+            ("Clauses", "4"),
+            ("Tests", "4"),
+            ("Decisions", "3"),
+            ("Edges", "12"),
+        ]
+    );
+
+    // Opened, an ADR is drawn with what it affects.
+    let opened = pto_diagram(
+        "docs/status/decisions/ADR-TILE-0003-gadget-draft.md",
+        None,
+        None,
+        &[Discovery::PtoAdrs],
+    );
+    assert_eq!(
+        drawn(&opened),
+        BTreeSet::from(["ADR-TILE-0003", "PTO-TILE-GADGET"].map(str::to_owned))
+    );
+}

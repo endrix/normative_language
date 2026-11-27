@@ -4,9 +4,9 @@
 same day: tests reach the index through an opt-in **discovery switch**
 (section 2a), so pto-spec needs no change at any phase.
 
-**Progress (2026-11-26):** phases 0 and 1 are done on `feat/pto-evidence`, and
-so are phases 2 and 3 in normative_language. Their ndf-ide tasks (2.3 and 3.4)
-wait for your go-ahead. Details in the outcome sections at the end.
+**Progress (2026-11-27):** phases 0 to 4 are done: normative_language on
+`feat/pto-evidence`, ndf-ide on its own `feat/pto-evidence` (both local, not
+pushed). Phase 5 is next. Details in the outcome sections at the end.
 
 **Goal:** ndf-ide shows, for a PTO-SPEC clause, which tests verify it, of
 which kind, and which decisions (ADRs) changed it. Its coverage view then
@@ -18,7 +18,7 @@ behaves exactly as it does today.
 | Repository | Where | Baseline | Changed by this plan |
 | --- | --- | --- | --- |
 | normative_language (our fork) | `~/git/normative_language`, remote `fork` = `endrix/normative_language` | `feat/ndf-diagram` at `0654fae`, 17 commits ahead of `origin/main` (PTO-ISA) | yes, on a new branch `feat/pto-evidence` off `feat/ndf-diagram` |
-| ndf-ide | `~/git/dataflow/streamblocks/ide/ndf-ide` | `main` at `a269548` | yes, phases 2, 3 and 5 only |
+| ndf-ide | `~/git/dataflow/streamblocks/ide/ndf-ide` | `main` at `a269548` | yes, on a new branch `feat/pto-evidence`: phases 2 to 5 |
 | pto-spec | `~/git/dataflow/chips/pto-spec` | `main` at `a89a53d48` | **no**: read in place through the discovery switch (section 2a) |
 
 ---
@@ -166,7 +166,12 @@ pto-spec. ndf therefore finds the tests itself, but only when asked.
   choosing: the new fields need `--evidence`, so a plain `ndf report coverage`
   stays byte-identical and the parity allowlist stays empty. Showing them
   always would be a one-line change if you prefer the recommendation.
-- **D2 and D3** stay open until phase 4.
+- **D2** the discovery way, on 2026-11-27, once you confirmed that only
+  pto-spec is off limits: an `adapters` key would have to be written into
+  pto-spec's `ndf.yaml`, so ADRs are read with `--discover pto-adrs` instead,
+  like the tests. The manifest key stays the route for upstream adoption
+  (section 5).
+- **D3** as recommended, the same day: `affects` reaches units.
 
 Two smaller defaults, which you can overrule while reading:
 - **A test's own unit** (`source`) is recorded as an attribute, not an edge.
@@ -269,14 +274,14 @@ working coverage on PTO-SPEC; the rest builds on them.
 
       The existing `unverified`, `open_items` and `tbd` keep their meaning.
       See **D4** for whether the fields always appear.
-- [ ] **2.3** ndf-ide `src/extension/coverage.ts`:
+- [x] **2.3** ndf-ide `src/extension/coverage.ts`:
       - take the population from the report when the field is present, and
         fall back to `COVERAGE_POPULATION_QUERY` when it isn't, so an older
         `ndf` still works;
       - pass `--manifest`;
       - show the evidence kinds in the clause's coverage message, for example
         "verified: 3 execution, 1 fault".
-- [ ] **2.4** Tests (normative_language side done):
+- [x] **2.4** Tests:
       - a policy fixture in normative_language;
       - in ndf-ide, `test/coverage.test.ts` keeps its picorv32 report fixture
         unchanged and gains a PTO case.
@@ -304,7 +309,7 @@ count on its clauses):
 - [x] **3.3** `--view verifies` on a clause draws its tests as full nodes (the
       trace is where they appear as nodes). The largest fan-in measured is 45
       tests on one requirement, which is a readable trace.
-- [ ] **3.4** ndf-ide:
+- [x] **3.4** ndf-ide:
       - add the `ndf.discover` setting (section 2a);
       - check the badge and the facts with `npm run render` on one instruction
         file of the real pto-spec (e.g. `asl/scalar/agu/C.LDI.asl`);
@@ -316,13 +321,13 @@ count on its clauses):
 - the verifies trace shows the tests;
 - Markdown parity passes, so Markdown `test` clauses are drawn as before.
 
-### Phase 4 — Decisions (needs D2 and D3)
+### Phase 4 — Decisions (D2 and D3 taken)
 
-- [ ] **4.1** `manifest.rs`: optional `adapters: [{glob, adapter}]`. A matching
+- [x] **4.1** *Replaced by `--discover pto-adrs` (D2).* `manifest.rs`: optional `adapters: [{glob, adapter}]`. A matching
       glob selects the named adapter, and other paths keep extension dispatch.
       An unknown adapter name is a contract error. Absent, output is
       byte-identical (parity).
-- [ ] **4.2** New `adapters/pto_adr.rs`, adapter name `pto-adr`. It reads the
+- [x] **4.2** New `adapters/pto_adr.rs`, adapter name `pto-adr`. It reads the
       JSON front matter between the first two `---` lines and emits:
       - a `NodeKind::Decision` node: id, title, status (`accepted`→`active`,
         `superseded`→`superseded`, `draft`→`draft`, `rejected`→`retired`),
@@ -333,10 +338,10 @@ count on its clauses):
 
       The body below the front matter is not parsed. The template
       (`0000-template.md`) is excluded by the glob.
-- [ ] **4.3** `diagram.rs`: fold decisions the way phase 3 folds tests. Each
+- [x] **4.3** `diagram.rs`: fold decisions the way phase 3 folds tests. Each
       clause or unit shows a badge such as `2 ADR` and a **Decided by** list,
       and `--view affects` gives the trace.
-- [ ] **4.4** Fixtures and goldens; a parity check on a Markdown project that
+- [x] **4.4** Fixtures and goldens; a parity check on a Markdown project that
       sets no `adapters` key.
 
 **Done when:** the scratch pto-spec has 121 decision nodes, `affects` edges to
@@ -374,13 +379,13 @@ are byte-identical.
   `ed356980`). It validates with that pinned copy, so nothing in our fork
   reaches pto-spec until upstream merges it.
 - **How we use it until then:** the discovery switch (section 2a) on the real
-  checkout, for tests and coverage. ADRs (phase 4) need either D2's
-  `adapters` key in a scratch copy, or a matching `--discover pto-adrs` if you
-  prefer to extend the switch.
+  checkout: `--discover pto-tests` for tests and coverage, and
+  `--discover pto-adrs` for the ADRs (phase 4).
 - **What adoption takes later:**
   1. an upstream PR from `feat/pto-evidence`;
   2. then a separate pto-spec toolchain PR that bumps `tools/ndf` and adds the
-     tests root, `policies.coverage` and `adapters`, following pto-spec's
+     tests root, `policies.coverage` and a way to route the ADRs (D2's
+     `adapters` key, which our fork does not implement yet), following pto-spec's
      `AGENTS.md` (toolchain changes are kept separate from normative ones).
 
 ---
@@ -430,8 +435,11 @@ allowlist starts empty and gains entries only for the phase 2 report fields
   tests and ADRs are in. The scratch build of today's 2,141 nodes took 0.33 s;
   it should be measured again after phase 4 against the 2 s per-open budget in
   `ndf-ide-plan.md`.
-- **ndf-ide.** You asked earlier not to touch it; this plan changes it in
-  phases 2, 3 and 5, on a branch, only once you approve.
+- **ndf-ide.** Changed on its own branch `feat/pto-evidence` (phases 2 to 5).
+- **Large ADRs.** A release-compatibility ADR names every identity it moved:
+  `ADR-GOV-0013` names 1,546, so its document draws 1,547 nodes and its
+  `affects` trace 1,648. Both are correct and take 1.2–1.6 s, but they are big
+  pictures.
 
 ---
 
@@ -583,3 +591,112 @@ Every rule below is keyed on `pto_entity=test`.
 
 **Still to do in phase 3:** task 3.4 (the ndf-ide `ndf.discover` setting, a
 render check and a transform test), once you approve touching ndf-ide.
+
+## Phase 2–3 outcome in ndf-ide (2026-11-27)
+
+**What was built (ndf-ide, branch `feat/pto-evidence`, commit `07e67d8`)**
+- **`ndf.discover`:** a resource setting, a list of the sources `ndf` knows
+  (`pto-tests`), empty by default. It adds `--discover` to every `ndf diagram`
+  the platform runs and to the coverage build. Unset, `ndf` is asked exactly
+  what it was asked before.
+- **Coverage (`coverage.ts`):** the report is asked for under the project's
+  policy (`--manifest <root>/ndf.yaml`), or under PTO-SPEC's
+  (`--policy pto-executable`) when `pto-tests` is discovered, always with
+  `--evidence`. The report's `population` replaces the `ndf query`. A verified
+  clause says what verifies it (`Verified: 3 execution, 1 fault`). An
+  unverified one says `Unverified: nothing verifies this clause`, since under
+  a policy it need not be a MUST requirement. An `ndf` that refuses the new
+  options (clap's `unexpected argument`) is asked for the plain report and the
+  query, as before; any other failure is not retried.
+- **`npm run render`:** takes `--discover`.
+- **Tests:** a fixture `test/fixtures/pto` (two instructions, two contracts,
+  three tests) and a real-`ndf` report from it. That adds 11 tests:
+  - fake-CLI cases for the policy, the fallback and the PTO path;
+  - the real `ndf` on the fixture;
+  - three transform tests (fold, verifies trace, overview);
+  - the setting's wiring.
+
+  The picorv32 fixture is unchanged and still passes.
+
+**Where this departs from the plan above**
+- **Which policy:** the plan said "pass `--manifest`". With `pto-tests`
+  discovered, the IDE passes `--policy pto-executable` instead, because
+  pto-spec's `ndf.yaml` declares no policy.
+
+**Results**
+- **pto-spec, with `ndf.discover = ["pto-tests"]`:** *Show Coverage* gives
+  677 verified and 0 unverified.
+  - **C.LDI's document:** the instruction shows `5 tests` and is painted
+    green, with `Verified: 1 boundary, 1 decode-positive, 2 execution,
+    1 fault`.
+  - **Its verification trace:** the five tests are drawn as nodes.
+
+  Both were checked with `npm run render`.
+- **Gates:** `npm run build` and `npm test` pass (56 tests, 45 before).
+
+## Phase 4 outcome (2026-11-27)
+
+**What was built (normative_language)**
+- **Discovery:** `Discovery::PtoAdrs` and `--discover pto-adrs`. They read the
+  files in `docs/status/decisions/` named `ADR-*.md` whose front matter opens
+  a JSON object, unless the declared roots match them. Discovered files carry
+  their adapter, and declared ones are still dispatched by extension.
+- **`adapters/pto_adr.rs` (adapter `pto-adr`):**
+  - the node and edges as task 4.2 says, with owner `pto-spec`, the ADR's own
+    status kept as `adr_status`, and the span on the line of `id`;
+  - `NDF-ADR-001` for a malformed record.
+- **Unresolved targets:** `resolve_decision_targets` runs after parsing and
+  only with the flag. It drops ADR edges whose target the project lacks,
+  since the index could not hold them:
+  - a release-boundary ADR keeps them in `unresolved_targets`;
+  - any other ADR raises the warning `NDF-ADR-002`.
+- **`diagram.rs`:**
+  - `points_only` generalises the test fold's check, and `fold_records`
+    serves both `fold_tests` and `fold_decisions` (`2 ADRs`, `Decided by`,
+    counted by status);
+  - an ADR is a leaf of any trace it doesn't seed;
+  - ADR files are left out of the overview and outline, which gains a
+    `Decisions` fact;
+  - every unit offers the `affects` view as *Decisions*, but only in a
+    project that has ADRs, so Markdown's `meta.views` is unchanged.
+- **Tests:**
+  - the `pto-asl-diagram` fixture gains three ADRs, the template and an
+    index;
+  - `crates/ndf-compiler/tests/pto_adr.rs` (6 tests), 3 diagram tests and
+    1 CLI test.
+- **Documentation:** a "Decision records" section and two diagnostics in
+  `docs/adapters/pto-asl.md`, plus the PTO paragraph in both language
+  versions of the spec.
+
+**Where this departs from the plan above**
+- **No manifest key:** ADRs are discovered rather than routed by an
+  `adapters` key (D2).
+- **The edge from an ADR to its predecessor:** `supersedes` only.
+  `superseded_by` gives no edge, being the inverse.
+- **An ADR's own trace:** an ADR seeds its trace, so its trace draws
+  everything it affects, and also the other ADRs on those clauses, as leaves.
+
+**Results on pto-spec at `a89a53d48`**
+- **With `--discover pto-adrs`:** 2,260 nodes, 13,162 edges and
+  0 diagnostics, in 0.37 s.
+  - 121 decisions: 103 active, 9 superseded, 9 draft.
+  - 9,891 `affects` edges, reaching 4,231 clauses (2,450 requirement,
+    1,739 definition, 36 model, 6 architecture) and 5,660 units.
+  - 20 `supersedes` edges.
+  - 101 unresolved targets, all on 11 release-boundary ADRs and kept in
+    `unresolved_targets`.
+
+  This is the "Done when" of phase 4 exactly.
+- **With both flags:** 6,808 nodes and 19,445 edges, in 1.0 s; the index is
+  15.9 MB.
+- **B.IOT's document:** still 7 nodes and 6 edges.
+  - `PTO-INST-BLOCK-B-IOT` shows `34 tests` and `5 ADRs`.
+  - `PTO-BLOCK-B-IOT` (the unit) shows `23 ADRs`, the largest fan-in.
+  - Its instruction's `affects` trace is 6 nodes.
+- **Overview:** the same nodes and edges as without the flags. The facts
+  read Documents 961, Clauses 2,139, Tests 4,548, Decisions 121 and
+  Edges 19,445.
+- **Parity:** 663 outputs, 0 differ.
+- **Gates:** fmt, clippy `-D warnings`, 159 workspace tests and the release
+  build all pass.
+

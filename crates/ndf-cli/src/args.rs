@@ -146,6 +146,9 @@ pub enum DiscoverSource {
     /// PTO-SPEC's tests: `tests/asl/**/*.asl` files with a `// PTO-TEST:` record.
     #[value(name = "pto-tests")]
     PtoTests,
+    /// PTO-SPEC's decisions: `docs/status/decisions/ADR-*.md` with a JSON front matter.
+    #[value(name = "pto-adrs")]
+    PtoAdrs,
 }
 
 impl DiscoverSource {
@@ -154,6 +157,7 @@ impl DiscoverSource {
             .iter()
             .map(|value| match value {
                 Self::PtoTests => ndf_compiler::adapters::Discovery::PtoTests,
+                Self::PtoAdrs => ndf_compiler::adapters::Discovery::PtoAdrs,
             })
             .collect()
     }

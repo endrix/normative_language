@@ -1416,3 +1416,89 @@ fn report_coverage_takes_a_population_and_adds_evidence_only_when_asked() {
     assert_ne!(status, 0);
     assert_eq!(refused["ok"], false);
 }
+
+#[test]
+fn discover_pto_adrs_adds_decisions_with_both_switches() {
+    let root = repository().join("tests/fixtures/pto-asl-diagram");
+    let output = tempfile::tempdir().unwrap();
+    let count = |answer: &Value, field: &str| answer["data"][field].as_u64().unwrap();
+
+    let (status, declared) = ndf(&root, &["check", "--root", "."]);
+    assert_envelope(status, &declared, "check");
+    let (status, adrs) = ndf(&root, &["check", "--root", ".", "--discover", "pto-adrs"]);
+    assert_envelope(status, &adrs, "check");
+    assert_eq!(
+        count(&adrs, "node_count"),
+        count(&declared, "node_count") + 3
+    );
+    assert_eq!(
+        count(&adrs, "edge_count"),
+        count(&declared, "edge_count") + 6
+    );
+    // The draft names a unit the project does not have: a warning, not a failure.
+    assert_eq!(adrs["ok"], true);
+    let codes: Vec<_> = adrs["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic["code"].as_str().unwrap(),
+                diagnostic["severity"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(codes, [("NDF-ADR-002", "warning")]);
+
+    let index = output.path().join("graph.sqlite");
+    let (status, build) = ndf(
+        &root,
+        &[
+            "build",
+            "--root",
+            ".",
+            "--output",
+            index.to_str().unwrap(),
+            "--discover",
+            "pto-tests",
+            "--discover",
+            "pto-adrs",
+        ],
+    );
+    assert_envelope(status, &build, "build");
+    assert_eq!(
+        count(&build, "node_count"),
+        count(&declared, "node_count") + 4 + 3
+    );
+    let (status, accepted) = ndf(
+        &root,
+        &[
+            "query",
+            "--index",
+            index.to_str().unwrap(),
+            "--expression",
+            "kind=decision and status=active",
+        ],
+    );
+    assert_envelope(status, &accepted, "query");
+    let ids: Vec<_> = accepted["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["ndf://pto-spec/ADR-TILE-0002"]);
+    let (status, trace) = ndf(
+        &root,
+        &[
+            "trace",
+            "ADR-TILE-0002",
+            "--edge",
+            "supersedes",
+            "--index",
+            index.to_str().unwrap(),
+        ],
+    );
+    assert_envelope(status, &trace, "trace");
+    assert!(trace.to_string().contains("ADR-TILE-0001"), "{trace}");
+}

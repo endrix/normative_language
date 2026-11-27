@@ -514,7 +514,11 @@ linked to its unit by `defined-in`; state is linked to its same-file unit by
 `defined-in` and the reciprocal `owns-state`. Consumers MUST target
 instruction, state, or contract identities, not unit provenance nodes. Test
 files are read when the project's roots include them, or on request with
-`--discover pto-tests`; an index built with that flag is not a release input.
+`--discover pto-tests`. PTO-SPEC's architecture decision records are read on
+request with `--discover pto-adrs`, by a `pto-adr` adapter: each is a
+`decision` node with an `affects` edge to each clause or unit it names and a
+`supersedes` edge to each ADR it replaces. An index built with either flag is
+not a release input.
 
 PTO state records use exactly this authored shape:
 

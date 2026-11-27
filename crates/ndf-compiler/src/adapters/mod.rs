@@ -13,6 +13,7 @@ use crate::manifest::ProjectManifest;
 use crate::markdown::parse_markdown;
 
 pub mod evidence;
+pub mod pto_adr;
 pub mod pto_asl;
 mod pto_graph;
 pub mod repository;
@@ -24,6 +25,7 @@ pub trait Adapter: Sync {
 
 struct MarkdownAdapter;
 struct PtoAslAdapter;
+struct PtoAdrAdapter;
 struct EvidenceAdapter;
 
 impl Adapter for MarkdownAdapter {
@@ -46,6 +48,16 @@ impl Adapter for PtoAslAdapter {
     }
 }
 
+impl Adapter for PtoAdrAdapter {
+    fn name(&self) -> &'static str {
+        "pto-adr"
+    }
+
+    fn parse(&self, path: &Path, manifest: &ProjectManifest) -> Result<ParseResult, CompilerError> {
+        pto_adr::parse_pto_adr(path, manifest)
+    }
+}
+
 impl Adapter for EvidenceAdapter {
     fn name(&self) -> &'static str {
         "evidence"
@@ -58,6 +70,7 @@ impl Adapter for EvidenceAdapter {
 
 static MARKDOWN: MarkdownAdapter = MarkdownAdapter;
 static PTO_ASL: PtoAslAdapter = PtoAslAdapter;
+static PTO_ADR: PtoAdrAdapter = PtoAdrAdapter;
 static EVIDENCE: EvidenceAdapter = EvidenceAdapter;
 
 pub fn adapter_for(path: &Path) -> Option<&'static dyn Adapter> {
@@ -79,6 +92,11 @@ pub enum Discovery {
     /// ending in `.asl`, that carry a `// PTO-TEST:` record. Fixtures,
     /// canaries, and configuration elsewhere under `tests/` are not read.
     PtoTests,
+    /// PTO-SPEC's architecture decision records: `ADR-*.md` files in
+    /// `docs/status/decisions/` of the project root with a JSON front
+    /// matter, read by the `pto-adr` adapter (the extension would send them
+    /// to the Markdown parser). The template is not read.
+    PtoAdrs,
 }
 
 const PTO_TESTS_DIR: &str = "tests/asl";
@@ -121,18 +139,33 @@ pub fn parse_project_with(
             paths.push(entry.path().to_path_buf());
         }
     }
+    // A discovered file names its adapter; a declared one is dispatched by
+    // its extension, as it always was.
+    let mut paths: Vec<(PathBuf, Option<&'static dyn Adapter>)> =
+        paths.into_iter().map(|path| (path, None)).collect();
     if discovery.contains(&Discovery::PtoTests) {
-        paths.extend(discover_pto_tests(&manifest.root, &globs)?);
+        paths.extend(
+            discover_pto_tests(&manifest.root, &globs)?
+                .into_iter()
+                .map(|path| (path, None)),
+        );
     }
-    paths.sort();
+    if discovery.contains(&Discovery::PtoAdrs) {
+        paths.extend(
+            discover_pto_adrs(&manifest.root, &globs)?
+                .into_iter()
+                .map(|path| (path, Some(&PTO_ADR as &'static dyn Adapter))),
+        );
+    }
+    paths.sort_by(|left, right| left.0.cmp(&right.0));
 
     let mut graph = GraphBuilder::default();
     let mut instruction_identities: BTreeMap<NodeId, (String, String, SourceSpan)> =
         BTreeMap::new();
     let mut pto_identities: BTreeMap<NodeId, (String, SourceSpan)> = BTreeMap::new();
     let mut synthetic_decoder_seen = false;
-    for path in paths {
-        let adapter = adapter_for(&path).ok_or_else(|| {
+    for (path, discovered) in paths {
+        let adapter = discovered.or_else(|| adapter_for(&path)).ok_or_else(|| {
             CompilerError::Contract(format!(
                 "no built-in adapter for project source: {}",
                 path.display()
@@ -217,7 +250,10 @@ pub fn parse_project_with(
             graph.add_diagnostic(diagnostic);
         }
     }
-    let graph = graph.finish();
+    let mut graph = graph.finish();
+    if discovery.contains(&Discovery::PtoAdrs) {
+        graph = pto_adr::resolve_decision_targets(graph);
+    }
     let has_pto_entities = graph.nodes.iter().any(|node| {
         node.attributes
             .get("pto_entity")
@@ -228,6 +264,48 @@ pub fn parse_project_with(
     } else {
         Ok(graph)
     }
+}
+
+/// The PTO ADRs in `docs/status/decisions/` that the declared roots do not
+/// already match, in no particular order (the caller sorts).
+fn discover_pto_adrs(root: &Path, declared: &GlobSet) -> Result<Vec<PathBuf>, CompilerError> {
+    let directory = root.join(pto_adr::PTO_ADRS_DIR);
+    if !directory.is_dir() {
+        return Ok(Vec::new());
+    }
+    let entries = fs::read_dir(&directory).map_err(|source| CompilerError::Read {
+        path: directory.clone(),
+        source,
+    })?;
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| CompilerError::Read {
+            path: directory.clone(),
+            source,
+        })?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !path.is_file() || !name.starts_with("ADR-") || !name.ends_with(".md") {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(root)
+            .expect("listed path is under project root");
+        if declared.is_match(relative) {
+            continue;
+        }
+        let text = fs::read_to_string(&path).map_err(|source| CompilerError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        if pto_adr::is_adr(name, &text) {
+            found.push(path);
+        }
+    }
+    Ok(found)
 }
 
 /// The PTO test files under `tests/asl/` that the declared roots do not
