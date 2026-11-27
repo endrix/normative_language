@@ -91,8 +91,10 @@ ndf diagram ndf.yaml --format graph                       # the project: one nod
 ndf diagram docs/pipeline.md --format graph --workflow PIPE-ISSUE-001 --view refines
 ```
 
-`--group refinement` (or `domain`) puts the unit's clauses into one container
-per layer or domain; the default, `none`, draws them flat. Each clause carries
+`--group refinement` (or `domain`, or `attribute:<key>`) puts the unit's
+clauses into one container per layer, domain or value of the attribute
+(`attribute:surface` groups PTO-SPEC's clauses by surface); the default,
+`none`, draws them flat. Each clause carries
 badges for its modality, its layer and a status other than active, and a
 `facts` list with its canonical fields and body for a panel to show. A clause
 the document refers to but does not own is drawn once at its edge, external,

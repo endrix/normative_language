@@ -1502,3 +1502,32 @@ fn discover_pto_adrs_adds_decisions_with_both_switches() {
     assert_envelope(status, &trace, "trace");
     assert!(trace.to_string().contains("ADR-TILE-0001"), "{trace}");
 }
+
+#[test]
+fn diagram_groups_by_an_attribute_and_refuses_a_malformed_group() {
+    let root = repository().join("tests/fixtures/pto-asl-diagram");
+    let (status, document) = ndf(
+        &root,
+        &["diagram", "asl/widget.asl", "--group", "attribute:surface"],
+    );
+    assert_envelope(status, &document, "diagram");
+    let labels: Vec<_> = document["data"]["graph"]["subgraphs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scope| scope["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["tile"]);
+
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("ndf"))
+        .args(["diagram", "asl/widget.asl", "--group", "attribute:"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("attribute:<key>"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

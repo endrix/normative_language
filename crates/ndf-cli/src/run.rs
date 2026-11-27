@@ -244,7 +244,7 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
             );
             let (document, ok) = diagram_document(
                 &file,
-                group_by(group),
+                group_by(&group),
                 workflow.as_deref(),
                 view.as_deref(),
                 &DiscoverSource::all(&discover),
@@ -255,11 +255,12 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
     }
 }
 
-pub fn group_by(group: DiagramGroup) -> ndf_compiler::diagram::GroupBy {
+pub fn group_by(group: &DiagramGroup) -> ndf_compiler::diagram::GroupBy<'_> {
     match group {
         DiagramGroup::None => ndf_compiler::diagram::GroupBy::None,
         DiagramGroup::Refinement => ndf_compiler::diagram::GroupBy::Refinement,
         DiagramGroup::Domain => ndf_compiler::diagram::GroupBy::Domain,
+        DiagramGroup::Attribute(key) => ndf_compiler::diagram::GroupBy::Attribute(key),
     }
 }
 
@@ -274,7 +275,7 @@ pub fn group_by(group: DiagramGroup) -> ndf_compiler::diagram::GroupBy {
 /// well (`--discover`); empty, the project is exactly its declared roots.
 pub fn diagram_document(
     file: &Path,
-    group: ndf_compiler::diagram::GroupBy,
+    group: ndf_compiler::diagram::GroupBy<'_>,
     workflow: Option<&str>,
     view: Option<&str>,
     discovery: &[Discovery],

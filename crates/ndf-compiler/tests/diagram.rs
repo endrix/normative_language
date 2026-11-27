@@ -1322,6 +1322,16 @@ fn pto_diagram(
     view: Option<&str>,
     discovery: &[Discovery],
 ) -> GraphDocument {
+    pto_grouped(file, workflow, view, discovery, GroupBy::None)
+}
+
+fn pto_grouped(
+    file: &str,
+    workflow: Option<&str>,
+    view: Option<&str>,
+    discovery: &[Discovery],
+    group: GroupBy,
+) -> GraphDocument {
     let root = repository()
         .join("tests/fixtures/pto-asl-diagram")
         .canonicalize()
@@ -1333,7 +1343,7 @@ fn pto_diagram(
         graph: &loaded.graph,
         dependencies: &loaded.dependencies,
         file: &root.join(file),
-        group: GroupBy::None,
+        group,
         workflow,
         view,
     })
@@ -1714,5 +1724,94 @@ fn adr_files_are_documents_the_overview_and_outline_do_not_list() {
     assert_eq!(
         drawn(&opened),
         BTreeSet::from(["ADR-TILE-0003", "PTO-TILE-GADGET"].map(str::to_owned))
+    );
+}
+
+#[test]
+fn a_group_is_none_refinement_domain_or_an_attribute() {
+    assert_eq!(GroupBy::parse("none"), Some(GroupBy::None));
+    assert_eq!(GroupBy::parse("refinement"), Some(GroupBy::Refinement));
+    assert_eq!(GroupBy::parse("domain"), Some(GroupBy::Domain));
+    assert_eq!(
+        GroupBy::parse("attribute:surface"),
+        Some(GroupBy::Attribute("surface"))
+    );
+    assert_eq!(
+        GroupBy::parse("attribute:test_kind"),
+        Some(GroupBy::Attribute("test_kind"))
+    );
+    for invalid in [
+        "attribute:",
+        "attribute:Surface",
+        "attribute:a b",
+        "surface",
+        "layer",
+        "",
+    ] {
+        assert_eq!(GroupBy::parse(invalid), None, "{invalid}");
+    }
+}
+
+#[test]
+fn grouping_by_an_attribute_puts_each_clause_in_its_value_and_the_outline_follows() {
+    let document = pto_grouped(
+        "asl/widget.asl",
+        None,
+        None,
+        &[],
+        GroupBy::Attribute("surface"),
+    );
+
+    // The unit has a surface, the contract none: it stays at the root.
+    let scopes: Vec<(&str, &[String], Option<u32>)> = document
+        .graph
+        .subgraphs
+        .iter()
+        .map(|scope| (scope.label.as_str(), scope.nodes.as_slice(), scope.rank))
+        .collect();
+    assert_eq!(
+        scopes,
+        [(
+            "tile",
+            &["node:scope:root:PTO-TILE-WIDGET".to_owned()][..],
+            None
+        )]
+    );
+    let scope_of = |id: &str| {
+        document
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id == format!("node:scope:root:{id}"))
+            .map(|node| node.scope.as_str())
+    };
+    assert_eq!(scope_of("PTO-TILE-WIDGET"), Some("scope:group:tile"));
+    assert_eq!(scope_of("PTO-TILE-WIDGET-CONTRACT-001"), Some(ROOT_SCOPE));
+
+    // The outline groups each document's clauses the same way.
+    let outline = serde_json::to_value(&document.hierarchy).unwrap();
+    let widget = outline["children"][0]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["workflowName"] == "widget")
+        .unwrap();
+    let groups: Vec<(&str, &str)> = widget["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["label"].as_str().unwrap(),
+                row["path"][1].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            ("no surface", "surface:no surface"),
+            ("tile", "surface:tile")
+        ]
     );
 }

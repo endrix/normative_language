@@ -6,6 +6,25 @@ All notable changes to NDF are documented here.
 
 ### Added
 
+- PTO-SPEC's tests and decisions, read on request. `--discover pto-tests` on
+  `ndf build`, `ndf check` and `ndf diagram` reads the AVS test records
+  (`tests/asl/**/*.asl` with a `// PTO-TEST:` record) as `test` nodes with a
+  `verifies` edge to each identity they name; a `PTO-UNIT` in a test file is
+  its scaffolding (`NDF-ASL-010` for a malformed record). `--discover pto-adrs`
+  reads the architecture decision records (`docs/status/decisions/ADR-*.md`,
+  JSON front matter only) through a `pto-adr` adapter as `decision` nodes with
+  `affects` and `supersedes` edges (`NDF-ADR-001`, `NDF-ADR-002`). Without the
+  flags a build reads exactly the declared roots. `ndf report coverage` takes
+  `--manifest` (the project's `policies.coverage.population`, a list of query
+  expressions), `--policy pto-executable` (instructions and models) and
+  `--evidence` (`population` and `verified_by`); without them the report is
+  unchanged. `ndf diagram` folds a PTO test or ADR that only points at a
+  document's clauses into them (`5 tests`, `2 ADRs`, with `Verified by` and
+  `Decided by` facts), stops a trace at them, keeps their files out of the
+  overview and outline, and offers the `affects` view in a project with ADRs.
+  `--group attribute:<key>` groups clauses by an attribute's value.
+  `scripts/check-markdown-parity` compares two `ndf` binaries on Markdown
+  projects byte for byte.
 - `ndf diagram` emits one document as a diagram graph document (`--format
   graph` for a diagram consumer, `--format json` for the envelope, `--group
   refinement|domain` for one container per layer or domain), with header

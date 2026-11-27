@@ -122,8 +122,9 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = DiagramFormat::Json)]
         format: DiagramFormat,
         /// Group the document's clauses into containers: by refinement
-        /// layer, by domain, or not at all.
-        #[arg(long, value_enum, default_value_t = DiagramGroup::None)]
+        /// layer, by domain, by the value of an attribute
+        /// (`attribute:<key>`, such as `attribute:surface`), or not at all.
+        #[arg(long, default_value = "none", value_parser = DiagramGroup::parse)]
         group: DiagramGroup,
         /// The unit to draw, by name: the project (its id), a document (its
         /// id or title) or a clause (its id). Absent, the document at FILE,
@@ -244,11 +245,30 @@ pub enum DiagramFormat {
     Graph,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
+/// `--group`: `none`, `refinement`, `domain` or `attribute:<key>`.
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum DiagramGroup {
     None,
     Refinement,
     Domain,
+    Attribute(String),
+}
+
+impl DiagramGroup {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match ndf_compiler::diagram::GroupBy::parse(value) {
+            Some(ndf_compiler::diagram::GroupBy::None) => Ok(Self::None),
+            Some(ndf_compiler::diagram::GroupBy::Refinement) => Ok(Self::Refinement),
+            Some(ndf_compiler::diagram::GroupBy::Domain) => Ok(Self::Domain),
+            Some(ndf_compiler::diagram::GroupBy::Attribute(key)) => {
+                Ok(Self::Attribute(key.to_owned()))
+            }
+            None => Err(format!(
+                "invalid group {value:?}: expected none, refinement, domain or attribute:<key> \
+                 (a-z, 0-9, _ and -)"
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

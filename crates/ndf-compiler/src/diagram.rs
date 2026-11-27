@@ -254,7 +254,7 @@ impl HierarchyEntry {
 
 /// How the clauses of a unit are grouped into containers.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
-pub enum GroupBy {
+pub enum GroupBy<'a> {
     /// A flat document: every clause at the root.
     #[default]
     None,
@@ -262,15 +262,40 @@ pub enum GroupBy {
     Refinement,
     /// One container per domain.
     Domain,
+    /// One container per value of the named attribute (`attribute:surface`
+    /// groups PTO-SPEC's clauses by `arch`, `block`, `scalar`, `tile`).
+    Attribute(&'a str),
 }
 
-impl GroupBy {
-    pub fn parse(value: &str) -> Option<Self> {
+impl<'a> GroupBy<'a> {
+    /// `none`, `refinement`, `domain` or `attribute:<key>`, the key one or
+    /// more of `a-z`, `0-9`, `_` and `-`.
+    pub fn parse(value: &'a str) -> Option<Self> {
         match value {
             "none" => Some(Self::None),
             "refinement" => Some(Self::Refinement),
             "domain" => Some(Self::Domain),
-            _ => None,
+            _ => value
+                .strip_prefix("attribute:")
+                .filter(|key| {
+                    !key.is_empty()
+                        && key.chars().all(|character| {
+                            character.is_ascii_lowercase()
+                                || character.is_ascii_digit()
+                                || matches!(character, '_' | '-')
+                        })
+                })
+                .map(Self::Attribute),
+        }
+    }
+
+    /// The container a clause goes in, `None` at the root.
+    fn key(self, clause: &Node) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Refinement => clause.refinement.clone(),
+            Self::Domain => clause.domain.clone(),
+            Self::Attribute(key) => clause.attributes.get(key).cloned(),
         }
     }
 }
@@ -290,7 +315,7 @@ pub struct DiagramRequest<'a> {
     pub file: &'a Path,
     /// How the unit's clauses are grouped; clauses drawn from outside the
     /// unit stay at the root.
-    pub group: GroupBy,
+    pub group: GroupBy<'a>,
     /// The unit by name, when the consumer names one: the project (its id),
     /// a document (its id or title) or a clause (its id). Absent, the unit is
     /// the document at `file` (or the project when `file` is its manifest).
@@ -494,7 +519,7 @@ struct Project<'a> {
     /// The values the project's clauses already use, offered as suggestions.
     used: UsedValues,
     /// How the diagram groups clauses, which the outline follows.
-    group: GroupBy,
+    group: GroupBy<'a>,
     /// The views every unit offers (`meta.views`).
     views: Value,
 }
@@ -736,7 +761,7 @@ impl<'a> Project<'a> {
     fn document_view(
         &self,
         document: &DocumentInfo<'a>,
-        group: GroupBy,
+        group: GroupBy<'a>,
     ) -> Result<GraphDocument, CompilerError> {
         let clauses: Vec<&Node> = self
             .graph
@@ -893,7 +918,7 @@ impl<'a> Project<'a> {
         &self,
         unit: &Unit<'a>,
         edge_type: &str,
-        group: GroupBy,
+        group: GroupBy<'a>,
     ) -> Result<GraphDocument, CompilerError> {
         let (name, title, file, seeds): (String, String, String, Vec<&NodeId>) = match unit {
             Unit::Project => (
@@ -1922,6 +1947,11 @@ impl<'a> Project<'a> {
                         .clone()
                         .unwrap_or_else(|| "no domain".to_owned()),
                 ),
+                GroupBy::Attribute(name) => Some(
+                    self.group
+                        .key(clause)
+                        .unwrap_or_else(|| format!("no {name}")),
+                ),
             }
         };
         let mut groups: BTreeMap<String, Vec<&Node>> = BTreeMap::new();
@@ -1959,10 +1989,10 @@ impl<'a> Project<'a> {
                 )
             }
         };
-        let prefix = if self.group == GroupBy::Domain {
-            "domain"
-        } else {
-            "layer"
+        let prefix = match self.group {
+            GroupBy::Domain => "domain",
+            GroupBy::Attribute(name) => name,
+            _ => "layer",
         };
         entry.children = if self.group == GroupBy::None {
             clauses.iter().map(|clause| clause_row(clause)).collect()
@@ -2329,12 +2359,7 @@ struct Scopes {
 impl Scopes {
     /// The scope id the clause goes in, recording its membership.
     fn place(&mut self, clause: &Node, group: GroupBy, project: &str) -> String {
-        let key = match group {
-            GroupBy::None => None,
-            GroupBy::Refinement => clause.refinement.clone(),
-            GroupBy::Domain => clause.domain.clone(),
-        };
-        match key {
+        match group.key(clause) {
             Some(key) => {
                 let id = format!("scope:group:{key}");
                 self.scopes

@@ -51,7 +51,7 @@ fn main() -> ExitCode {
         // does not have, is a failure.
         return match run::diagram_document(
             file,
-            run::group_by(*group),
+            run::group_by(group),
             workflow.as_deref(),
             view.as_deref(),
             &args::DiscoverSource::all(discover),
