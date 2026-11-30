@@ -1,14 +1,15 @@
 # PTO tests and decisions in NDF and ndf-ide — plan
 
-**Status:** in progress since 2026-11-26 (phases 0 and 1 first). Revised the
-same day: tests reach the index through an opt-in **discovery switch**
-(section 2a), so pto-spec needs no change at any phase.
+**Status:** done (2026-11-30); started 2026-11-26. Revised on the first day:
+tests reach the index through an opt-in **discovery switch** (section 2a), so
+pto-spec needs no change at any phase.
 
-**Progress (2026-11-27):** phases 0 to 4 are done: normative_language on
-`feat/pto-evidence`, ndf-ide on its own `feat/pto-evidence` (both local, not
-pushed). Phase 5 is done: 5.1, 5.2 and 5.3. 5.2 is built as D5 chose (see
-"Phase 5 outcome" and "Changes on the diagram"). Details in the outcome
-sections at the end.
+**Progress (2026-11-30):** phases 0 to 5 are done and merged, each after a
+review whose findings were fixed: in normative_language,
+endrix/normative_language#1 (`ndf diagram`, the base) and #2 (this plan's
+`feat/pto-evidence`); in ndf-ide, endrix/ndf-ide#7. 5.2 is built as D5 chose
+(see "Phase 5 outcome" and "Changes on the diagram"). Details in the outcome
+sections at the end. Branch names below are as they were while the work ran.
 
 **Goal:** ndf-ide shows, for a PTO-SPEC clause, which tests verify it, of
 which kind, and which decisions (ADRs) changed it. Its coverage view then
