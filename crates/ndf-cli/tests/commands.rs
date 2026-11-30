@@ -1197,3 +1197,53 @@ fn sidecar_mutations_round_trip_on_a_copy_of_the_fixture() {
     let (status, payload) = ndf(root, &["check", "--root", root.to_str().unwrap()]);
     assert_eq!(status, 0, "{payload}");
 }
+
+#[test]
+fn sidecar_takes_a_relative_file_and_refuses_a_missing_value_or_an_ambiguous_deletion() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: demo\nroots: ['docs/*.md']\nid_prefixes: [D]\ndomains: [core]\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    let file = root.join("docs/a.md");
+    let original = "---\ndoc_id: DOC-A\nstatus: draft\nauthority: normative\nowner: core\n---\n\n# A\n\n## Ordering {#D-001}\n<!-- ndf: kind=requirement modality=must refinement=L1 domain=core status=draft depends-on=D-002 -->\n\nReads and writes MUST be ordered.\n\n## Ordering buffer {#D-002}\n<!-- ndf: kind=requirement modality=must refinement=L2 domain=core status=draft refines=D-001 -->\n\nA buffer MUST order them.\n";
+    fs::write(&file, original).unwrap();
+    // Relative to the sidecar's working directory, the project root.
+    let request = |op: &str, args: Value| serde_json::json!({ "file": "docs/a.md", "op": format!("ndf.{op}"), "args": args });
+
+    let exported = sidecar(root, request("exportGraph", serde_json::json!({})));
+    assert_eq!(exported["status"], "ok", "{exported}");
+
+    // A value that is missing, or none a field holds, is refused; a number
+    // is written as text.
+    for args in [
+        serde_json::json!({ "entity": "D-001", "parameterName": "refinement" }),
+        serde_json::json!({ "entity": "D-001", "parameterName": "refinement", "newValue": null }),
+    ] {
+        let refused = sidecar(root, request("updateNodeParameter", args));
+        assert_eq!(refused["diagnostic"]["code"], "parse_error", "{refused}");
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+
+    // The refinement is drawn from D-001 to D-002, and D-001 also depends
+    // on D-002: a deletion that names no role takes neither.
+    let cut = serde_json::json!({ "from_expr": "D-001", "to_expr": "D-002" });
+    let refused = sidecar(root, request("deleteEdge", cut.clone()));
+    assert_eq!(refused["diagnostic"]["code"], "ambiguous_edge", "{refused}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    let mut named = cut;
+    named["role"] = Value::from("refines");
+    let deleted = sidecar(root, request("deleteEdge", named));
+    assert_eq!(deleted["status"], "ok", "{deleted}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("status=draft depends-on=D-002 -->"), "{text}");
+    assert!(!text.contains("refines=D-001"), "{text}");
+}

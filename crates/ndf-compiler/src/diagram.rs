@@ -505,7 +505,7 @@ struct Dependency<'a> {
 impl<'a> Project<'a> {
     fn new(request: &DiagramRequest<'a>) -> Result<Self, CompilerError> {
         let graph = request.graph;
-        let documents = documents_of(graph);
+        let documents = documents_of(graph, &request.manifest.project);
         let document_by_path = documents
             .iter()
             .enumerate()
@@ -537,7 +537,7 @@ impl<'a> Project<'a> {
             .dependencies
             .iter()
             .map(|(project_id, dependency)| {
-                let documents = documents_of(&dependency.graph);
+                let documents = documents_of(&dependency.graph, project_id);
                 let document_by_path = documents
                     .iter()
                     .enumerate()
@@ -1135,8 +1135,12 @@ impl<'a> Project<'a> {
         // A clause the panel edits shows its fields there, not twice.
         // Only Markdown clauses are edited in place; the others (an ASL
         // unit's, an instruction's) belong to the file their adapter reads.
+        // So is only a clause of the document shown: the sidecar edits the
+        // file the view is of, and a clause of another document (in a trace,
+        // or a target drawn in place) opens its own.
         let editable = node.id.project_id() == self.id
             && !placement.external
+            && placement.navigate.is_none()
             && node.source.path.ends_with(".md");
         let mut facts = self.clause_facts(node, !editable);
         if placement.external {
@@ -1607,11 +1611,16 @@ impl<'a> Project<'a> {
         &self,
         id: String,
         nodes: Vec<DiagramNode>,
-        edges: Vec<DiagramEdge>,
+        mut edges: Vec<DiagramEdge>,
         subgraphs: Vec<DiagramScope>,
         meta: Map<String, Value>,
         diagnostics: Vec<GraphDiagnostic>,
     ) -> GraphDocument {
+        // An edge is named by its ends and type, and a consumer keys it by
+        // that name: a target a clause lists twice (`depends-on=X,X`) is one
+        // line.
+        let mut seen = BTreeSet::new();
+        edges.retain(|edge| seen.insert(edge.id.clone()));
         GraphDocument {
             version: DOCUMENT_VERSION,
             partial: None,
@@ -1633,8 +1642,9 @@ impl<'a> Project<'a> {
     /// by its title, its clauses beneath it grouped as the diagram groups them;
     /// then the documents of its locked dependencies. Folders and layers are
     /// `group` rows, clauses `node` rows the panel finds in their document's
-    /// view. Past `OUTLINE_BUDGET` rows a document's clauses are left out
-    /// (it is marked truncated), never a document.
+    /// view. Past `OUTLINE_BUDGET` rows a document's clauses are left out (it
+    /// is marked truncated); past `OUTLINE_BUDGET` documents the rest are left
+    /// out too (the root is marked truncated).
     fn outline(&self) -> HierarchyEntry {
         let mut clauses_by_path: BTreeMap<&str, Vec<&Node>> = BTreeMap::new();
         for node in &self.graph.nodes {
@@ -1657,26 +1667,28 @@ impl<'a> Project<'a> {
             OUTLINE_BUDGET.saturating_sub(1 + self.documents.len() + dependency_documents);
 
         let mut children: Vec<HierarchyEntry> = Vec::new();
+        // A folder's row, by folder: in path order a subfolder's documents
+        // (`a/b/c.md`) can come between two of its parent's (`a/1.md`,
+        // `a/z.md`), and the parent keeps one row.
+        let mut folders: BTreeMap<&str, usize> = BTreeMap::new();
         for document in self.documents.iter().take(OUTLINE_BUDGET) {
             let clauses = clauses_by_path
                 .get(document.path.as_str())
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let entry = self.document_outline(document, clauses, &mut budget);
-            // Documents come in path order, so a folder's are together.
             match document.path.rsplit_once('/') {
                 None => children.push(entry),
-                Some((folder, _)) => match children.last_mut() {
-                    Some(last)
-                        if last.role == Some("group") && last.label.as_deref() == Some(folder) =>
-                    {
-                        last.children.push(entry);
+                Some((folder, _)) => match folders.get(folder) {
+                    Some(&row) => children[row].children.push(entry),
+                    None => {
+                        folders.insert(folder, children.len());
+                        children.push(HierarchyEntry::group(
+                            vec![format!("dir:{folder}")],
+                            folder,
+                            vec![entry],
+                        ));
                     }
-                    _ => children.push(HierarchyEntry::group(
-                        vec![format!("dir:{folder}")],
-                        folder,
-                        vec![entry],
-                    )),
                 },
             }
         }
@@ -2210,7 +2222,13 @@ impl Scopes {
 
 /// The documents of a graph, in path order: one per file, named by its
 /// `document` node when the file has one and by its stem otherwise.
-fn documents_of(graph: &Graph) -> Vec<DocumentInfo<'_>> {
+///
+/// A name is a node id and a view's name (`--workflow`), so no two may be
+/// the same: a stem another document of the project also has, or the
+/// project's own id, gives way to the file's path, which names and titles it
+/// (`asl/scalar/decode.asl`). PTO-SPEC has a `decode.asl`, a `top-level.asl`
+/// and others in several folders.
+fn documents_of<'a>(graph: &'a Graph, project: &str) -> Vec<DocumentInfo<'a>> {
     let mut by_path: BTreeMap<&str, Vec<&Node>> = BTreeMap::new();
     for node in &graph.nodes {
         by_path
@@ -2218,7 +2236,7 @@ fn documents_of(graph: &Graph) -> Vec<DocumentInfo<'_>> {
             .or_default()
             .push(node);
     }
-    by_path
+    let mut documents = by_path
         .into_iter()
         .map(|(path, nodes)| {
             let document = nodes.iter().find(|node| node.kind == NodeKind::Document);
@@ -2237,7 +2255,19 @@ fn documents_of(graph: &Graph) -> Vec<DocumentInfo<'_>> {
                 None => stem_document(path, nodes.into_iter()),
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+    for document in &documents {
+        *names.entry(document.id.clone()).or_default() += 1;
+    }
+    *names.entry(project.to_owned()).or_default() += 1;
+    for document in &mut documents {
+        if document.node.is_none() && names[&document.id] > 1 {
+            document.id = document.path.clone();
+            document.title = document.path.clone();
+        }
+    }
+    documents
 }
 
 /// A document with no `document` node: named by its file stem, titled by it
