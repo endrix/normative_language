@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Compare two ndf binaries on a corpus of projects, byte for byte.
+
+The Markdown way of writing NDF must not move while the PTO adapter grows.
+This script runs a baseline and a candidate `ndf` on each project and compares
+what every graph-reading command prints:
+
+- `build` (the output path is normalised), `check`, `report coverage` and
+  `export` (stdout and the exported file);
+- `diagram --format graph` of the project overview and of every document the
+  overview lists, under each of `--group none|refinement|domain`;
+- `diagram --workflow <clause> --view <type>` for the first clauses of each
+  project, along `refines`, `verifies` and `depends-on`.
+
+Arguments given after `--` are passed to the candidate's `build`, `check` and
+`diagram` only (for example `-- --discover pto-tests` to see what a flag
+changes); the parity check itself runs without them.
+
+An allowlist file holds one `fnmatch` pattern per line, matched against
+`<project>::<command>`; a difference that matches is reported but does not
+fail. Blank lines and lines starting with `#` are ignored.
+`scripts/parity-allow-asl-digest.txt` is the one to use against a baseline
+from before the PTO unit fingerprint (`asl_digest`).
+
+Exit status: 0 when every compared output is identical (or allowed), 1 when
+any differs, 2 on a usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import fnmatch
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+DEFAULT_PROJECTS = [
+    "tests/fixtures/markdown/project",
+    "tests/fixtures/diagram/project",
+    "tests/fixtures/diagram-ladder",
+    "tests/fixtures/diagram-implements",
+    "tests/fixtures/cli-smoke/project",
+    "tests/fixtures/pto-asl-project",
+]
+GROUPS = ["none", "refinement", "domain"]
+VIEWS = ["refines", "verifies", "depends-on"]
+# The commands that read sources and so take `--discover`; the index readers
+# (`report`, `export`) see what the candidate's `build` wrote.
+DISCOVERY_COMMANDS = {"build", "check", "diagram"}
+
+
+def project_key(project: Path) -> str:
+    """A stable, unique name for a project: its path inside this repository,
+    or its directory name outside it."""
+    try:
+        return str(project.relative_to(REPOSITORY))
+    except ValueError:
+        return project.name
+
+
+@dataclass(frozen=True)
+class Job:
+    project: Path
+    label: str
+    args: tuple[str, ...]
+    cwd: Path
+
+
+@dataclass
+class Outcome:
+    job: Job
+    baseline: tuple[int, bytes]
+    candidate: tuple[int, bytes]
+
+
+def run(binary: Path, job: Job, extra: list[str], scratch: Path, side: str) -> tuple[int, bytes]:
+    out = scratch / side / project_key(job.project).replace("/", "__")
+    out.mkdir(parents=True, exist_ok=True)
+    args = [arg.replace("{out}", str(out)) for arg in job.args]
+    if job.args[0] not in DISCOVERY_COMMANDS:
+        extra = []
+    completed = subprocess.run(
+        [str(binary), *args, *extra],
+        cwd=job.cwd,
+        capture_output=True,
+        check=False,
+    )
+    stdout = completed.stdout.replace(str(out).encode(), b"{out}")
+    stdout += b"\n--stderr--\n" + completed.stderr.replace(str(out).encode(), b"{out}")
+    if job.args[0] == "export":
+        exported = out / "export.json"
+        if exported.exists():
+            stdout += b"\n--export--\n" + exported.read_bytes()
+    return completed.returncode, stdout
+
+
+def overview(binary: Path, project: Path) -> dict:
+    completed = subprocess.run(
+        [str(binary), "diagram", "ndf.yaml", "--format", "graph"],
+        cwd=project,
+        capture_output=True,
+        check=False,
+    )
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return {}
+
+
+def documents_and_clauses(document: dict) -> tuple[list[Path], list[str]]:
+    files: set[Path] = set()
+    clauses: list[str] = []
+
+    def walk(entry: dict) -> None:
+        uri = entry.get("sourceUri") or ""
+        if uri.startswith("file://") and entry.get("path"):
+            role = entry.get("role")
+            if role == "node":
+                clauses.append(entry.get("workflowName", ""))
+            elif role != "group":
+                files.add(Path(unquote(urlparse(uri).path)))
+        for child in entry.get("children", []):
+            walk(child)
+
+    hierarchy = document.get("hierarchy")
+    if isinstance(hierarchy, dict):
+        walk(hierarchy)
+    return sorted(files), [clause for clause in clauses if clause]
+
+
+def sample(items: list, limit: int | None) -> list:
+    if limit is None or len(items) <= limit:
+        return items
+    step = len(items) / limit
+    return [items[int(index * step)] for index in range(limit)]
+
+
+def jobs_for(baseline: Path, project: Path, doc_limit: int | None, clause_limit: int) -> list[Job]:
+    jobs = [
+        Job(project, "build", ("build", "--root", ".", "--output", "{out}/graph.sqlite"), project),
+        Job(project, "check", ("check", "--root", "."), project),
+    ]
+    for group in GROUPS:
+        jobs.append(
+            Job(project, f"diagram ndf.yaml --group {group}",
+                ("diagram", "ndf.yaml", "--format", "graph", "--group", group), project)
+        )
+    files, clauses = documents_and_clauses(overview(baseline, project))
+    for file in sample(files, doc_limit):
+        relative = os.path.relpath(file, project)
+        for group in GROUPS:
+            jobs.append(
+                Job(project, f"diagram {relative} --group {group}",
+                    ("diagram", relative, "--format", "graph", "--group", group), project)
+            )
+    for clause in clauses[:clause_limit]:
+        for view in VIEWS:
+            jobs.append(
+                Job(project, f"diagram --workflow {clause} --view {view}",
+                    ("diagram", "ndf.yaml", "--format", "graph", "--workflow", clause,
+                     "--view", view), project)
+            )
+    return jobs
+
+
+def index_jobs(project: Path) -> list[Job]:
+    """Commands that read the index `build` wrote; run after the build job."""
+    return [
+        Job(project, "report coverage",
+            ("report", "coverage", "--index", "{out}/graph.sqlite"), project),
+        Job(project, "export",
+            ("export", "--index", "{out}/graph.sqlite", "--output", "{out}/export.json",
+             "--format", "ndf-json"), project),
+    ]
+
+
+def first_difference(left: bytes, right: bytes) -> str:
+    left_lines = left.decode(errors="replace").splitlines()
+    right_lines = right.decode(errors="replace").splitlines()
+    for number, (a, b) in enumerate(zip(left_lines, right_lines), start=1):
+        if a != b:
+            return f"line {number}:\n    baseline:  {a[:300]}\n    candidate: {b[:300]}"
+    return f"length differs: baseline {len(left_lines)} lines, candidate {len(right_lines)} lines"
+
+
+def load_allowlist(path: Path | None) -> list[str]:
+    if path is None:
+        return []
+    return [
+        line.strip()
+        for line in path.read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--project", type=Path, action="append", default=[],
+                        help="a project root to add to the default fixtures (repeatable)")
+    parser.add_argument("--no-default-projects", action="store_true")
+    parser.add_argument("--sample", action="append", default=[], metavar="NAME=N",
+                        help="diagram at most N documents of the project named NAME (see project_key)")
+    parser.add_argument("--clauses", type=int, default=3,
+                        help="trace views for this many clauses per project")
+    parser.add_argument("--allow", type=Path)
+    parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
+    parser.add_argument("extra", nargs="*", help="arguments for the candidate only, after --")
+    options = parser.parse_args()
+    # Commands run from inside each project, so the binaries are made absolute.
+    options.baseline = options.baseline.resolve()
+    options.candidate = options.candidate.resolve()
+
+    projects = [] if options.no_default_projects else [REPOSITORY / p for p in DEFAULT_PROJECTS]
+    projects += [project.resolve() for project in options.project]
+    limits = {}
+    for entry in options.sample:
+        name, _, value = entry.partition("=")
+        limits[name] = int(value)
+    for project in projects:
+        if not (project / "ndf.yaml").is_file():
+            print(f"not an NDF project: {project}", file=sys.stderr)
+            return 2
+    keys = [project_key(project) for project in projects]
+    if len(set(keys)) != len(keys):
+        # Output folders and the allowlist are keyed by project_key.
+        print("two projects share a name; pass distinct ones", file=sys.stderr)
+        return 2
+
+    allowlist = load_allowlist(options.allow)
+    outcomes: list[Outcome] = []
+    with tempfile.TemporaryDirectory(prefix="ndf-parity-") as temporary:
+        scratch = Path(temporary)
+
+        def compare(job: Job) -> Outcome:
+            return Outcome(
+                job,
+                run(options.baseline, job, [], scratch, "baseline"),
+                run(options.candidate, job, options.extra, scratch, "candidate"),
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=options.jobs) as pool:
+            first = [
+                job
+                for project in projects
+                for job in jobs_for(options.baseline, project, limits.get(project_key(project)),
+                                    options.clauses)
+            ]
+            outcomes += pool.map(compare, first)
+            # The index readers need the index each side's build wrote.
+            outcomes += pool.map(compare, [job for p in projects for job in index_jobs(p)])
+
+    failures = 0
+    allowed = 0
+    for outcome in outcomes:
+        if outcome.baseline == outcome.candidate:
+            continue
+        key = f"{project_key(outcome.job.project)}::{outcome.job.label}"
+        status = "ALLOWED" if any(fnmatch.fnmatch(key, p) for p in allowlist) else "DIFF"
+        if status == "DIFF":
+            failures += 1
+        else:
+            allowed += 1
+        print(f"{status} {key}")
+        if outcome.baseline[0] != outcome.candidate[0]:
+            print(f"    exit: baseline {outcome.baseline[0]}, candidate {outcome.candidate[0]}")
+        print(f"    {first_difference(outcome.baseline[1], outcome.candidate[1])}")
+
+    per_project: dict[str, int] = {}
+    for outcome in outcomes:
+        key = project_key(outcome.job.project)
+        per_project[key] = per_project.get(key, 0) + 1
+    summary = ", ".join(f"{name} {count}" for name, count in per_project.items())
+    print(f"compared {len(outcomes)} outputs ({summary}): "
+          f"{failures} differ, {allowed} allowed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

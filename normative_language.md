@@ -496,7 +496,11 @@ A dependency declaration is tool-only by default. Set `graph: true` only when
 the dependency publishes an `ndf.yaml` project whose nodes are valid external
 relationship targets. The compiler still verifies the exact revision and
 cleanliness of every tool-only dependency, but it loads and validates a
-read-only external graph only for explicitly marked graph dependencies.
+read-only external graph only for explicitly marked graph dependencies. A
+build of an earlier Git revision (`ndf build --revision`) reads each graph
+dependency at its locked commit from the objects of its checkout and does not
+verify tool-only dependencies; it is not a release build, and its index does
+not record that, so a release process MUST NOT take such an index as input.
 
 Legacy syntax is accepted only through named adapters. The DavinciOO adapter
 maps `kind=req`, `level=must`, `layer=L1`, and `status=stable` to canonical
@@ -505,13 +509,23 @@ emitting `NDF-MIG-001`. The PTO adapter maps ASL `kind` and `level` to canonical
 kind and refinement, ASL `layer` to domain, and ASL lifecycle to canonical
 status. Adapter mappings MUST NOT change PTO-SPEC ASL authority.
 
-The PTO adapter exposes four separately typed identities without changing ASL
+The PTO adapter exposes five separately typed identities without changing ASL
 semantics: ASL units are `source` nodes, architecture state families are
-`architecture` nodes, instructions are `definition` nodes, and NDF regions
-retain their mapped contract kind. An instruction is linked to its unit by
-`defined-in`; state is linked to its same-file unit by `defined-in` and the
-reciprocal `owns-state`. Consumers MUST target instruction, state, or contract
-identities, not unit provenance nodes.
+`architecture` nodes, instructions are `definition` nodes, NDF regions
+retain their mapped contract kind, and AVS test records (`PTO-TEST`) are `test`
+nodes with a `verifies` edge to each identity they name. An instruction is
+linked to its unit by `defined-in`; state is linked to its same-file unit by
+`defined-in` and the reciprocal `owns-state`. Consumers MUST target
+instruction, state, or contract identities, not unit provenance nodes. Test
+files are read when the project's roots include them, or on request with
+`--discover pto-tests`. PTO-SPEC's architecture decision records are read on
+request with `--discover pto-adrs`, by a `pto-adr` adapter: each is a
+`decision` node with an `affects` edge to each clause or unit it names and a
+`supersedes` edge to each ADR it replaces. An index built with either flag is
+not a release input; the index does not record the flag. A unit carries
+`asl_digest`, a fingerprint of its file's ASL code and machine records (prose
+comments, layout and review records excluded; the units of one file share it),
+which `ndf diff` compares so that a change of a unit's code is a modification.
 
 PTO state records use exactly this authored shape:
 
@@ -551,7 +565,7 @@ Deliberately small; each piece is straightforward engineering:
 | `ndf show ID` | Show one canonical indexed node |
 | `ndf trace ID` | Print refinement/dependency subtree for a clause |
 | `ndf query` | Filter indexed nodes by canonical fields and `attributes.<key>` values |
-| `ndf report coverage` | L1→verification coverage, TBD census, and open-item census |
+| `ndf report coverage` | Verification coverage of a population (by default the active L1 MUST requirements), TBD census, and open-item census |
 | `ndf report dependencies` | Resolve and report the exact compatibility tuple from `ndf.lock` |
 | `ndf diff BEFORE AFTER` | Semantic changelog between materialized baselines |
 | `ndf impact pto-release` | Classify locked PTO changes for conforming consumers |
@@ -559,6 +573,17 @@ Deliberately small; each piece is straightforward engineering:
 | `ndf diagram FILE` | Emit one unit as a diagram graph document for an IDE consumer: a document, the project (`ndf.yaml`), or a named unit (`--workflow`) and its trace along one edge type (`--view`) |
 | `ndf id allocate PREFIX` | Allocate the next local ID; merge-time duplicate checking remains authoritative |
 | `ndf fix` | Apply or check formatting-only and generated-navigation fixes |
+
+The coverage population is the set of clauses something is expected to
+verify. A project MAY declare its own as `policies.coverage.population` in
+`ndf.yaml`: a non-empty list of `ndf query` expressions whose union is the
+population. `ndf report coverage --manifest ndf.yaml` reads it, and any other
+key under `policies.coverage` fails the report. `--policy pto-executable`
+selects the built-in PTO-SPEC population (instruction definitions and models)
+instead. `--evidence` adds `population` and, for each verified clause,
+`verified_by`: the verifying nodes, each with its evidence kind (a test's
+`test_kind`, otherwise its node kind). Without these options the report is
+unchanged.
 
 Authored state remains plain files and no server is required. SQLite is a
 rebuildable local query index, never an authored authority. `publish`,

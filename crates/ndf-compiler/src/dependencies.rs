@@ -8,7 +8,8 @@ use serde_yaml_ng::Value;
 
 use crate::CompilerError;
 use crate::adapters::parse_project;
-use crate::manifest::{ProjectLock, ProjectManifest};
+use crate::manifest::{LockedDependency, ProjectLock, ProjectManifest};
+use crate::revision::{RevisionTree, materialise};
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
 pub struct ResolvedProject {
@@ -39,47 +40,103 @@ pub fn load_dependency_graphs(
         if !declaration.graph {
             continue;
         }
-        let manifest_path = dependency.path.join("ndf.yaml");
-        if !manifest_path.is_file() {
-            return Err(contract(format!(
-                "NDF-DEP-005: graph dependency has no ndf.yaml: {}",
-                dependency.project_id
-            )));
-        }
-        let dependency_manifest = ProjectManifest::load(&manifest_path).map_err(|error| {
-            contract(format!(
-                "NDF-DEP-005: invalid graph dependency manifest for {}: {error}",
-                dependency.project_id
-            ))
-        })?;
-        if dependency_manifest.project != dependency.project_id {
-            return Err(contract(format!(
-                "NDF-DEP-005: dependency project mismatch: expected {}, got {}",
-                dependency.project_id, dependency_manifest.project
-            )));
-        }
-        let graph = parse_project(&dependency_manifest)?;
-        if let Some(diagnostic) = graph
-            .diagnostics
-            .iter()
-            .find(|item| item.severity == DiagnosticSeverity::Error)
-        {
-            return Err(contract(format!(
-                "NDF-DEP-006: dependency graph {} is invalid: {}: {}",
-                dependency.project_id, diagnostic.code, diagnostic.message
-            )));
-        }
-        graphs.insert(
-            dependency.project_id.clone(),
-            DependencyGraph {
-                project_id: dependency.project_id,
-                revision: dependency.revision,
-                path: dependency.path,
-                graph,
-            },
-        );
+        let graph = dependency_graph(dependency.project_id, dependency.revision, dependency.path)?;
+        graphs.insert(graph.project_id.clone(), graph);
     }
     Ok(graphs)
+}
+
+/// The graph dependencies of a project read at a Git revision (`tree`),
+/// each at the commit the revision's lock pins, read from the objects of
+/// its checkout under `workspace` (the project's work tree now) into the
+/// tree's scratch directory. A tool-only dependency is held to the lock's
+/// form but not read or verified: see [`crate::revision`].
+pub fn load_dependency_graphs_at(
+    manifest: &ProjectManifest,
+    lock: &ProjectLock,
+    workspace: &Path,
+    tree: &RevisionTree,
+) -> Result<BTreeMap<String, DependencyGraph>, CompilerError> {
+    let mut graphs = BTreeMap::new();
+    for (project, declaration) in &manifest.dependencies {
+        let dependency = locked(lock, project)?;
+        if !declaration.graph {
+            continue;
+        }
+        let checkout = workspace.join(&dependency.path);
+        if !checkout.is_dir() {
+            return Err(contract(format!(
+                "NDF-DEP-001: dependency checkout is missing: {project}"
+            )));
+        }
+        let path = tree.scratch().join("dependencies").join(project);
+        materialise(&checkout, &dependency.revision, &path, tree.scratch())?;
+        let graph = dependency_graph(project.clone(), dependency.revision.clone(), path)?;
+        graphs.insert(project.clone(), graph);
+    }
+    Ok(graphs)
+}
+
+/// The lock's entry for `project`, an exact commit.
+fn locked<'a>(lock: &'a ProjectLock, project: &str) -> Result<&'a LockedDependency, CompilerError> {
+    let dependency = lock
+        .dependencies
+        .iter()
+        .find(|dependency| dependency.project == project)
+        .ok_or_else(|| {
+            contract(format!(
+                "NDF-DEP-001: dependency is missing from lock: {project}"
+            ))
+        })?;
+    if !exact_revision(&dependency.revision) {
+        return Err(contract(format!(
+            "NDF-DEP-002: dependency revision is not an exact commit: {project}"
+        )));
+    }
+    Ok(dependency)
+}
+
+/// The graph of the dependency `project_id` checked out at `path`, which
+/// must be that project and valid.
+fn dependency_graph(
+    project_id: String,
+    revision: String,
+    path: PathBuf,
+) -> Result<DependencyGraph, CompilerError> {
+    let manifest_path = path.join("ndf.yaml");
+    if !manifest_path.is_file() {
+        return Err(contract(format!(
+            "NDF-DEP-005: graph dependency has no ndf.yaml: {project_id}"
+        )));
+    }
+    let dependency_manifest = ProjectManifest::load(&manifest_path).map_err(|error| {
+        contract(format!(
+            "NDF-DEP-005: invalid graph dependency manifest for {project_id}: {error}"
+        ))
+    })?;
+    if dependency_manifest.project != project_id {
+        return Err(contract(format!(
+            "NDF-DEP-005: dependency project mismatch: expected {project_id}, got {}",
+            dependency_manifest.project
+        )));
+    }
+    let graph = parse_project(&dependency_manifest)?;
+    if let Some(diagnostic) = graph
+        .diagnostics
+        .iter()
+        .find(|item| item.severity == DiagnosticSeverity::Error)
+    {
+        return Err(contract(format!(
+            "NDF-DEP-006: dependency graph {project_id} is invalid: {}: {}",
+            diagnostic.code, diagnostic.message
+        )));
+    }
+    Ok(DependencyGraph {
+        project_id,
+        revision,
+        path,
+        graph,
+    })
 }
 
 pub fn resolve_dependencies(
@@ -96,20 +153,7 @@ pub fn resolve_dependencies(
         .unwrap_or(false);
     let mut resolved = Vec::new();
     for project in manifest.dependencies.keys() {
-        let dependency = lock
-            .dependencies
-            .iter()
-            .find(|dependency| &dependency.project == project)
-            .ok_or_else(|| {
-                contract(format!(
-                    "NDF-DEP-001: dependency is missing from lock: {project}"
-                ))
-            })?;
-        if !exact_revision(&dependency.revision) {
-            return Err(contract(format!(
-                "NDF-DEP-002: dependency revision is not an exact commit: {project}"
-            )));
-        }
+        let dependency = locked(lock, project)?;
         let path = workspace.join(&dependency.path);
         if !path.is_dir() {
             return Err(contract(format!(
@@ -135,7 +179,9 @@ pub fn resolve_dependencies(
                 dependency.revision
             )));
         }
-        let status = git(&path, &["status", "--porcelain"])?;
+        // Without the optional lock: git status may otherwise refresh the
+        // checkout's index, which writes into a dependency NDF only reads.
+        let status = git(&path, &["--no-optional-locks", "status", "--porcelain"])?;
         if !status.status.success() {
             return Err(contract(format!(
                 "NDF-DEP-001: dependency is not a Git checkout: {project}"

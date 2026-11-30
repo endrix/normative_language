@@ -492,7 +492,9 @@ lock 校验已检出的依赖，禁止获取未锁定分支。脏的本地覆盖
 依赖声明默认只代表工具依赖。只有当依赖发布了 `ndf.yaml` 项目、且其节点
 可以作为有效的外部关系目标时，才设置 `graph: true`。编译器仍会校验每个
 工具依赖的精确 revision 和洁净度，但只为显式标记的图依赖加载并校验只读
-外部图。
+外部图。构建较早的 Git revision（`ndf build --revision`）时，每个图依赖都
+从其检出的对象中按锁定的 commit 读取，工具依赖不做校验；这种构建不是发布
+构建，且其索引不记录这一点，因此发布流程不得（MUST NOT）以这种索引为输入。
 
 旧语法只能通过具名 adapter 接受。DavinciOO adapter 把 `kind=req`、
 `level=must`、`layer=L1`、`status=stable` 映射为规范的
@@ -501,12 +503,21 @@ lock 校验已检出的依赖，禁止获取未锁定分支。脏的本地覆盖
 kind/refinement，把 ASL `layer` 映射为 domain，把 ASL 生命周期映射为
 规范 status。adapter 映射不得改变 PTO-SPEC ASL 的权威性。
 
-PTO adapter 在不改变 ASL 语义的前提下暴露四类分型身份：ASL unit 是
+PTO adapter 在不改变 ASL 语义的前提下暴露五类分型身份：ASL unit 是
 `source` 节点，架构状态族是 `architecture` 节点，指令是 `definition`
-节点，NDF region 保留其映射后的 contract kind。指令通过 `defined-in`
-连接到 unit；状态通过 `defined-in` 连接到同文件 unit，并由反向
-`owns-state` 边表示所有关系。消费者必须指向指令、状态或 contract
-身份，不能把 unit provenance 节点作为符合性目标。
+节点，NDF region 保留其映射后的 contract kind，AVS 测试记录
+（`PTO-TEST`）是 `test` 节点，并以 `verifies` 边指向其列出的每个身份。
+指令通过 `defined-in` 连接到 unit；状态通过 `defined-in` 连接到同文件
+unit，并由反向 `owns-state` 边表示所有关系。消费者必须指向指令、状态或
+contract 身份，不能把 unit provenance 节点作为符合性目标。测试文件在项目
+roots 包含它们时读取，或在显式使用 `--discover pto-tests` 时读取。PTO-SPEC
+的架构决策记录（ADR）在显式使用 `--discover pto-adrs` 时由 `pto-adr` adapter
+读取：每条记录是一个 `decision` 节点，以 `affects` 边指向其列出的每个
+clause 或 unit，并以 `supersedes` 边指向其取代的每个 ADR。带任一标志构建的
+索引都不是发布输入；索引本身不记录这些标志。每个 unit 带有 `asl_digest`，即其所在
+文件的 ASL 代码与机器记录的指纹（不含说明性注释、排版和评审记录；同一文件中的
+unit 共享该指纹）；`ndf diff` 比较该指纹，因此 unit
+代码的改动会被报告为修改。
 
 PTO 状态记录严格采用以下创作形态：
 
@@ -543,13 +554,22 @@ PTO 状态记录严格采用以下创作形态：
 | `ndf show ID` | 显示一个规范索引节点 |
 | `ndf trace ID` | 打印某条款的精化/依赖子树 |
 | `ndf query` | 按规范字段与 `attributes.<key>` 值过滤索引节点 |
-| `ndf report coverage` | L1→验证覆盖率、TBD 与开放项普查 |
+| `ndf report coverage` | 某一总体的验证覆盖率（默认为 active 的 L1 MUST requirement）、TBD 与开放项普查 |
 | `ndf report dependencies` | 从 `ndf.lock` 解析并报告精确兼容性元组 |
 | `ndf diff BEFORE AFTER` | 物化基线之间的语义变更日志 |
 | `ndf impact pto-release` | 为符合性消费者分类锁定的 PTO 变更 |
 | `ndf export` | 导出确定性 NDF JSON，供评审、RAG 和仪表盘使用 |
 | `ndf id allocate PREFIX` | 分配下一个本地 ID；合并时的重复检查仍是最终权威 |
 | `ndf fix` | 应用或检查仅格式与生成导航相关的安全修复 |
+
+覆盖率总体是预期须被验证的条款集合。项目可以在 `ndf.yaml` 中以
+`policies.coverage.population` 声明自己的总体：一个非空的 `ndf query`
+表达式列表，其并集即为总体。`ndf report coverage --manifest ndf.yaml`
+读取它；`policies.coverage` 下出现其他键时报告失败。`--policy
+pto-executable` 改用内置的 PTO-SPEC 总体（指令 definition 与 model）。
+`--evidence` 增加 `population`，并为每个已验证条款增加 `verified_by`：
+验证它的节点及其证据类别（测试的 `test_kind`，否则为节点 kind）。不使用
+这些选项时报告保持不变。
 
 规范状态仍是纯文件，不需要服务器。SQLite 是可重建的本地查询索引，绝非
 创作权威。`publish`、`ingest`、条款历史和 option-space 命令仍是规划中

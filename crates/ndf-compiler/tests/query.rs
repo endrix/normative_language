@@ -52,7 +52,7 @@ fn query_trace_and_coverage_match_the_frozen_oracle() {
     let actual = json!({
         "query": query_nodes(&index, "kind=requirement and status=active").unwrap(),
         "trace": trace(&index, "PIPE-ISSUE-010", &["refines"]).unwrap(),
-        "coverage": coverage(&index, &CoveragePolicy::default()).unwrap(),
+        "coverage": coverage(&index, &CoveragePolicy::default(), false).unwrap(),
     });
 
     assert_eq!(actual, expected);

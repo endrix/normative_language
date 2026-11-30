@@ -1,0 +1,7 @@
+# An allowlist for scripts/check-markdown-parity (--allow): use it to compare a
+# baseline ndf from before the PTO unit fingerprint (`asl_digest`) with one
+# that has it. Every unit of the PTO fixture then carries the attribute, which
+# moves that fixture's build hash, export and diagram facts; no Markdown output
+# changes. Comparing two binaries that both have the fingerprint needs no
+# allowlist.
+tests/fixtures/pto-asl-project::*

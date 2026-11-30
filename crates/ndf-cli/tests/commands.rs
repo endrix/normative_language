@@ -6,7 +6,7 @@ use std::process::Command;
 use ndf_compiler::index::{BuildProvenance, build_index};
 use ndf_core::identity::NodeId;
 use ndf_core::model::{Edge, Graph, LifecycleStatus, Node, NodeKind, SourceSpan};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -1196,6 +1196,768 @@ fn sidecar_mutations_round_trip_on_a_copy_of_the_fixture() {
     assert_eq!(final_text, expected);
     let (status, payload) = ndf(root, &["check", "--root", root.to_str().unwrap()]);
     assert_eq!(status, 0, "{payload}");
+}
+
+#[test]
+fn discover_pto_tests_adds_test_files_only_when_asked() {
+    let root = repository().join("tests/fixtures/pto-asl-tests");
+    let output = tempfile::tempdir().unwrap();
+
+    let (status, declared) = ndf(&root, &["check", "--root", "."]);
+    assert_envelope(status, &declared, "check");
+    let (status, discovered) = ndf(&root, &["check", "--root", ".", "--discover", "pto-tests"]);
+    assert_envelope(status, &discovered, "check");
+    assert_eq!(
+        discovered["data"]["node_count"].as_u64().unwrap(),
+        declared["data"]["node_count"].as_u64().unwrap() + 2
+    );
+
+    let index = output.path().join("graph.sqlite");
+    let (status, build) = ndf(
+        &root,
+        &[
+            "build",
+            "--root",
+            ".",
+            "--output",
+            index.to_str().unwrap(),
+            "--discover",
+            "pto-tests",
+        ],
+    );
+    assert_envelope(status, &build, "build");
+    let (status, tests) = ndf(
+        &root,
+        &[
+            "query",
+            "--index",
+            index.to_str().unwrap(),
+            "--expression",
+            "kind=test and attributes.test_kind=execution",
+        ],
+    );
+    assert_envelope(status, &tests, "query");
+    let ids = tests["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["ndf://pto-spec/PTO-AVS-TILE-WIDGET-EXEC-001"]);
+
+    let diagram = Command::new(assert_cmd::cargo::cargo_bin!("ndf"))
+        .args([
+            "diagram",
+            "ndf.yaml",
+            "--format",
+            "graph",
+            "--discover",
+            "pto-tests",
+        ])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(diagram.status.success());
+    let unknown = Command::new(assert_cmd::cargo::cargo_bin!("ndf"))
+        .args(["check", "--root", ".", "--discover", "everything"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!unknown.status.success(), "an unknown source is refused");
+}
+
+#[test]
+fn report_coverage_takes_a_population_and_adds_evidence_only_when_asked() {
+    let root = repository().join("tests/fixtures/pto-asl-tests");
+    let output = tempfile::tempdir().unwrap();
+    let index = output.path().join("graph.sqlite");
+    let index = index.to_str().unwrap();
+    let (status, build) = ndf(
+        &root,
+        &[
+            "build",
+            "--root",
+            ".",
+            "--output",
+            index,
+            "--discover",
+            "pto-tests",
+        ],
+    );
+    assert_envelope(status, &build, "build");
+
+    let (status, plain) = ndf(&root, &["report", "coverage", "--index", index]);
+    assert_envelope(status, &plain, "report coverage");
+    let keys = |answer: &Value| {
+        answer["data"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&plain), ["open_items", "tbd", "unverified"]);
+
+    let policy = output.path().join("ndf.yaml");
+    fs::write(
+        &policy,
+        fs::read_to_string(root.join("ndf.yaml")).unwrap().replace(
+            "policies: {}",
+            "policies:\n  coverage:\n    population:\n      - kind=requirement and refinement=L1",
+        ),
+    )
+    .unwrap();
+    let policy = policy.to_str().unwrap();
+    let (status, evidence) = ndf(
+        &root,
+        &[
+            "report",
+            "coverage",
+            "--index",
+            index,
+            "--manifest",
+            policy,
+            "--evidence",
+        ],
+    );
+    assert_envelope(status, &evidence, "report coverage");
+    assert_eq!(
+        keys(&evidence),
+        [
+            "open_items",
+            "population",
+            "tbd",
+            "unverified",
+            "verified_by"
+        ]
+    );
+    assert_eq!(
+        evidence["data"]["population"],
+        json!(["ndf://pto-spec/PTO-TILE-WIDGET-CONTRACT-001"])
+    );
+    assert_eq!(evidence["data"]["unverified"], json!([]));
+    assert_eq!(
+        evidence["data"]["verified_by"],
+        json!({"ndf://pto-spec/PTO-TILE-WIDGET-CONTRACT-001": [
+            {"by": "ndf://pto-spec/PTO-AVS-TILE-WIDGET-EXEC-001", "kind": "execution"}
+        ]})
+    );
+
+    // A manifest named relative to the working directory.
+    let (status, relative) = ndf(
+        output.path(),
+        &[
+            "report",
+            "coverage",
+            "--index",
+            index,
+            "--manifest",
+            "ndf.yaml",
+            "--evidence",
+        ],
+    );
+    assert_envelope(status, &relative, "report coverage");
+    assert_eq!(relative["data"], evidence["data"]);
+
+    let (status, named) = ndf(
+        &root,
+        &[
+            "report",
+            "coverage",
+            "--index",
+            index,
+            "--policy",
+            "pto-executable",
+            "--evidence",
+        ],
+    );
+    assert_envelope(status, &named, "report coverage");
+    assert_eq!(named["data"]["population"], json!([]));
+
+    let both = Command::new(assert_cmd::cargo::cargo_bin!("ndf"))
+        .args([
+            "report",
+            "coverage",
+            "--index",
+            index,
+            "--manifest",
+            policy,
+            "--policy",
+            "pto-executable",
+        ])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        !both.status.success(),
+        "a manifest and a named policy conflict"
+    );
+
+    let invalid = output.path().join("invalid.yaml");
+    fs::write(
+        &invalid,
+        fs::read_to_string(root.join("ndf.yaml")).unwrap().replace(
+            "policies: {}",
+            "policies:\n  coverage:\n    population: [colour=red]",
+        ),
+    )
+    .unwrap();
+    let (status, refused) = ndf(
+        &root,
+        &[
+            "report",
+            "coverage",
+            "--index",
+            index,
+            "--manifest",
+            invalid.to_str().unwrap(),
+        ],
+    );
+    assert_ne!(status, 0);
+    assert_eq!(refused["ok"], false);
+}
+
+#[test]
+fn discover_pto_adrs_adds_decisions_with_both_switches() {
+    let root = repository().join("tests/fixtures/pto-asl-diagram");
+    let output = tempfile::tempdir().unwrap();
+    let count = |answer: &Value, field: &str| answer["data"][field].as_u64().unwrap();
+
+    let (status, declared) = ndf(&root, &["check", "--root", "."]);
+    assert_envelope(status, &declared, "check");
+    let (status, adrs) = ndf(&root, &["check", "--root", ".", "--discover", "pto-adrs"]);
+    assert_envelope(status, &adrs, "check");
+    assert_eq!(
+        count(&adrs, "node_count"),
+        count(&declared, "node_count") + 3
+    );
+    assert_eq!(
+        count(&adrs, "edge_count"),
+        count(&declared, "edge_count") + 6
+    );
+    // The draft names a unit the project does not have: a warning, not a failure.
+    assert_eq!(adrs["ok"], true);
+    let codes: Vec<_> = adrs["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic["code"].as_str().unwrap(),
+                diagnostic["severity"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(codes, [("NDF-ADR-002", "warning")]);
+
+    let index = output.path().join("graph.sqlite");
+    let (status, build) = ndf(
+        &root,
+        &[
+            "build",
+            "--root",
+            ".",
+            "--output",
+            index.to_str().unwrap(),
+            "--discover",
+            "pto-tests",
+            "--discover",
+            "pto-adrs",
+        ],
+    );
+    assert_envelope(status, &build, "build");
+    assert_eq!(
+        count(&build, "node_count"),
+        count(&declared, "node_count") + 4 + 3
+    );
+    let (status, accepted) = ndf(
+        &root,
+        &[
+            "query",
+            "--index",
+            index.to_str().unwrap(),
+            "--expression",
+            "kind=decision and status=active",
+        ],
+    );
+    assert_envelope(status, &accepted, "query");
+    let ids: Vec<_> = accepted["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["ndf://pto-spec/ADR-TILE-0002"]);
+    let (status, trace) = ndf(
+        &root,
+        &[
+            "trace",
+            "ADR-TILE-0002",
+            "--edge",
+            "supersedes",
+            "--index",
+            index.to_str().unwrap(),
+        ],
+    );
+    assert_envelope(status, &trace, "trace");
+    assert!(trace.to_string().contains("ADR-TILE-0001"), "{trace}");
+}
+
+#[test]
+fn diagram_groups_by_an_attribute_and_refuses_a_malformed_group() {
+    let root = repository().join("tests/fixtures/pto-asl-diagram");
+    let (status, document) = ndf(
+        &root,
+        &["diagram", "asl/widget.asl", "--group", "attribute:surface"],
+    );
+    assert_envelope(status, &document, "diagram");
+    let labels: Vec<_> = document["data"]["graph"]["subgraphs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scope| scope["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["tile"]);
+
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("ndf"))
+        .args(["diagram", "asl/widget.asl", "--group", "attribute:"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("attribute:<key>"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A Git repository at `root` with a committer, for the revision tests.
+fn repository_at(root: &Path) {
+    fs::create_dir_all(root).unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "ndf@example.invalid"]);
+    git(root, &["config", "user.name", "NDF Test"]);
+}
+
+fn build_data(cwd: &Path, arguments: &[&str]) -> Value {
+    let (status, payload) = ndf(cwd, arguments);
+    assert_envelope(status, &payload, "build");
+    assert_eq!(payload["ok"], true, "{payload}");
+    payload["data"].clone()
+}
+
+#[test]
+fn build_at_a_revision_is_the_build_of_that_commit_and_leaves_the_work_tree_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let work = directory.path().join("repository");
+    // The project is a subdirectory of its repository.
+    let project = work.join("spec");
+    repository_at(&work);
+    fs::create_dir_all(project.join("docs")).unwrap();
+    let pipeline = project.join("docs/pipeline.md");
+    fs::write(
+        &pipeline,
+        r#"---
+doc_id: DOC-PIPE
+status: active
+authority: normative
+owner: architecture
+---
+
+# Pipeline
+
+## Issue width {#PIPE-001}
+<!-- ndf: kind=requirement modality=must refinement=L1 domain=core status=active -->
+
+The core MUST issue no more than two instructions per cycle.
+
+## Retire order {#PIPE-002}
+<!-- ndf: kind=requirement modality=must refinement=L1 domain=core status=active -->
+
+The core MUST retire instructions in program order.
+"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: fixture\nroots: ['docs/**/*.md']\nid_prefixes: [DOC, PIPE]\ndomains: [core]\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    git(&work, &["add", "spec"]);
+    git(&work, &["commit", "-qm", "first"]);
+    let first = git(&work, &["rev-parse", "HEAD"]);
+    let root = project.to_string_lossy().into_owned();
+    let output = |name: &str| directory.path().join(name).to_string_lossy().into_owned();
+    let checkout = build_data(
+        &project,
+        &[
+            "build",
+            "--root",
+            &root,
+            "--output",
+            &output("checkout.sqlite"),
+        ],
+    );
+
+    // A second commit changes one clause's text, and the work tree another.
+    let text = fs::read_to_string(&pipeline).unwrap();
+    let edited = text.replacen("MUST", "MUST NOT", 1);
+    assert_ne!(edited, text);
+    fs::write(&pipeline, &edited).unwrap();
+    git(&work, &["commit", "-qam", "second"]);
+    let second = git(&work, &["rev-parse", "HEAD"]);
+    let uncommitted = format!("{edited}\nAn uncommitted note.\n");
+    fs::write(&pipeline, &uncommitted).unwrap();
+    let status = git(&work, &["status", "--porcelain"]);
+
+    let at_first = build_data(
+        &project,
+        &[
+            "build",
+            "--root",
+            &root,
+            "--revision",
+            "HEAD~1",
+            "--output",
+            &output("first.sqlite"),
+        ],
+    );
+    let at_second = build_data(
+        &project,
+        &[
+            "build",
+            "--root",
+            &root,
+            "--revision",
+            "HEAD",
+            "--output",
+            &output("second.sqlite"),
+        ],
+    );
+
+    // The build of a commit is the build of a clean checkout of it, hash and
+    // all, and says which commit it was.
+    assert_eq!(at_first["revision"], first);
+    assert_eq!(at_second["revision"], second);
+    assert_eq!(at_first["semantic_hash"], checkout["semantic_hash"]);
+    assert_eq!(at_first["node_count"], checkout["node_count"]);
+    assert!(checkout.get("revision").is_none());
+    // Two revisions diff as the clause that changed between them.
+    let (_, diff) = ndf(
+        &project,
+        &["diff", &output("first.sqlite"), &output("second.sqlite")],
+    );
+    assert_eq!(
+        diff["data"]["modified"].as_array().unwrap().len(),
+        1,
+        "{diff}"
+    );
+    assert_eq!(diff["data"]["added"], json!([]));
+    // Nothing in the repository moved: not HEAD, not the index, not the
+    // uncommitted change.
+    assert_eq!(git(&work, &["rev-parse", "HEAD~1"]), first);
+    assert_eq!(git(&work, &["status", "--porcelain"]), status);
+    assert_eq!(fs::read_to_string(&pipeline).unwrap(), uncommitted);
+}
+
+#[test]
+fn build_at_a_revision_reads_a_graph_dependency_at_its_locked_commit_and_skips_a_tool() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    // The consumer conforms to TLOAD in the dependency's locked commit and
+    // also declares a tool-only dependency that is not checked out.
+    cross_project_fixture(root, "PTO-INST-TILE-TLOAD");
+    let manifest = fs::read_to_string(root.join("ndf.yaml")).unwrap();
+    fs::write(
+        root.join("ndf.yaml"),
+        format!("{manifest}  tool:\n    path: tools/tool\n    graph: false\n"),
+    )
+    .unwrap();
+    let lock = fs::read_to_string(root.join("ndf.lock")).unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        format!(
+            "{lock}  tool:\n    uri: https://example.invalid/tool.git\n    revision: {}\n    path: tools/tool\n",
+            "0123456789abcdef".repeat(3)[..40].to_owned()
+        ),
+    )
+    .unwrap();
+    repository_at(root);
+    git(root, &["add", "docs", "ndf.yaml", "ndf.lock"]);
+    git(root, &["commit", "-qm", "consumer"]);
+    // The dependency's checkout moves past the locked commit and drops TLOAD.
+    let dependency = root.join("deps/pto-spec");
+    fs::write(
+        dependency.join("asl/contracts.asl"),
+        "// NDF-BEGIN: PTO-CONTRACT-001\n// ndf: kind=contract level=L1 layer=architecture status=accepted\n// The released architecture contract is authoritative.\n// NDF-END: PTO-CONTRACT-001\n",
+    )
+    .unwrap();
+    git(&dependency, &["commit", "-qam", "drop TLOAD"]);
+    let root_argument = root.to_string_lossy().into_owned();
+    let output = root.join("graph.sqlite").to_string_lossy().into_owned();
+
+    // The work tree cannot be built: the dependency is not at its lock.
+    let (_, payload) = ndf(
+        root,
+        &["build", "--root", &root_argument, "--output", &output],
+    );
+    assert_eq!(payload["ok"], false);
+    assert!(
+        payload["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("NDF-DEP-003"),
+        "{payload}"
+    );
+    // The commit can: TLOAD is read from the locked commit's objects, the
+    // tool is not looked for.
+    let data = build_data(
+        root,
+        &[
+            "build",
+            "--root",
+            &root_argument,
+            "--revision",
+            "HEAD",
+            "--output",
+            &output,
+        ],
+    );
+    assert_eq!(data["node_count"], 2, "{data}");
+}
+
+#[test]
+fn build_at_a_revision_refuses_what_is_not_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("repository");
+    repository_at(&root);
+    fs::write(root.join("README.md"), "Before the project.\n").unwrap();
+    git(&root, &["add", "README.md"]);
+    git(&root, &["commit", "-qm", "before"]);
+    fs::write(
+        root.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: fixture\nroots: []\nid_prefixes: [REQ]\ndomains: []\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    git(&root, &["add", "ndf.yaml", "ndf.lock"]);
+    git(&root, &["commit", "-qm", "project"]);
+    let outside = directory.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::copy(root.join("ndf.yaml"), outside.join("ndf.yaml")).unwrap();
+    fs::copy(root.join("ndf.lock"), outside.join("ndf.lock")).unwrap();
+    let output = directory
+        .path()
+        .join("graph.sqlite")
+        .to_string_lossy()
+        .into_owned();
+
+    for (project, revision, code) in [
+        (&root, "no-such-revision", "NDF-REV-001"),
+        (&root, "--help", "NDF-REV-001"),
+        (&root, "HEAD~1", "NDF-REV-002"),
+        (&outside, "HEAD", "NDF-REV-001"),
+    ] {
+        let project_argument = project.to_string_lossy().into_owned();
+        let (_, payload) = ndf(
+            project,
+            &[
+                "build",
+                "--root",
+                &project_argument,
+                &format!("--revision={revision}"),
+                "--output",
+                &output,
+            ],
+        );
+        assert_eq!(payload["ok"], false, "{revision}: {payload}");
+        assert!(
+            payload["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(code),
+            "{revision}: {payload}"
+        );
+    }
+}
+
+#[test]
+fn diff_of_two_revisions_sees_a_units_code_change_and_not_its_reformatting() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("spec");
+    repository_at(&root);
+    fs::write(
+        root.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: pto-spec\nroots: ['*.asl']\nid_prefixes: [PTO]\ndomains: [architecture, state]\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    let unit = root.join("counter.asl");
+    let first = "// PTO-UNIT: {\"id\":\"PTO-ARCH-COUNTER\",\"surface\":\"arch\",\"classification\":[\"test\"],\"depends_on\":[]}\n// The counter's next value.\npure func CounterNext(value: integer) => integer\nbegin\n    return value + 1;\nend;\n";
+    let revisions = [
+        first.to_owned(),
+        // The code changes.
+        first.replace("value + 1", "value + 2"),
+        // Only a comment and the layout change.
+        first
+            .replace("value + 1", "value + 2")
+            .replace("The counter's next value.", "The next value, two on.")
+            .replace("=> integer\nbegin", "\n    => integer\nbegin"),
+    ];
+    for (number, text) in revisions.iter().enumerate() {
+        fs::write(&unit, text).unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", &format!("revision {number}")]);
+    }
+    let root_argument = root.to_string_lossy().into_owned();
+    let index = |revision: &str| {
+        let output = directory
+            .path()
+            .join(format!("{}.sqlite", revision.replace('~', "-")))
+            .to_string_lossy()
+            .into_owned();
+        build_data(
+            &root,
+            &[
+                "build",
+                "--root",
+                &root_argument,
+                "--revision",
+                revision,
+                "--output",
+                &output,
+            ],
+        );
+        output
+    };
+    let (first, second, third) = (index("HEAD~2"), index("HEAD~1"), index("HEAD"));
+    let changes = |before: &str, after: &str| {
+        let (status, payload) = ndf(&root, &["diff", before, after]);
+        assert_eq!(status, 0, "{payload}");
+        payload["data"].clone()
+    };
+
+    let code = changes(&first, &second);
+    assert_eq!(code["modified"], json!(["ndf://pto-spec/PTO-ARCH-COUNTER"]));
+    assert_eq!(code["added"], json!([]));
+    let layout = changes(&second, &third);
+    for field in ["added", "removed", "modified", "moved", "superseded"] {
+        assert_eq!(layout[field], json!([]), "{field}: {layout}");
+    }
+}
+
+#[test]
+fn diagram_since_an_earlier_revision_marks_what_the_work_tree_changed() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("spec");
+    repository_at(&root);
+    fs::write(
+        root.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: pto-spec\nroots: ['*.asl']\nid_prefixes: [PTO]\ndomains: [architecture, state]\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    let unit = root.join("counter.asl");
+    let text = "// PTO-UNIT: {\"id\":\"PTO-ARCH-COUNTER\",\"surface\":\"arch\",\"classification\":[\"test\"],\"depends_on\":[]}\npure func CounterNext(value: integer) => integer\nbegin\n    return value + 1;\nend;\n";
+    fs::write(&unit, text).unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "counter"]);
+    let root_argument = root.to_string_lossy().into_owned();
+    let before = directory
+        .path()
+        .join("before.sqlite")
+        .to_string_lossy()
+        .into_owned();
+    build_data(
+        &root,
+        &[
+            "build",
+            "--root",
+            &root_argument,
+            "--revision",
+            "HEAD",
+            "--output",
+            &before,
+        ],
+    );
+    // The work tree changes the unit's code, uncommitted.
+    fs::write(&unit, text.replace("value + 1", "value + 2")).unwrap();
+
+    let graph = |arguments: &[&str]| {
+        let output = Command::new(assert_cmd::cargo::cargo_bin!("ndf"))
+            .args(arguments)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (status, stdout, stderr) = graph(&[
+        "diagram",
+        "counter.asl",
+        "--format",
+        "graph",
+        "--since",
+        &before,
+        "--since-label",
+        "HEAD",
+    ]);
+    assert_eq!(status, Some(0), "{stderr}");
+    let document: Value = serde_json::from_str(&stdout).unwrap();
+    let unit_node = document["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "node:scope:root:PTO-ARCH-COUNTER")
+        .unwrap();
+    assert!(
+        unit_node["meta"]["badges"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({ "text": "modified", "tone": "warning" })),
+        "{unit_node}"
+    );
+    assert_eq!(
+        document["graph"]["meta"]["facts"],
+        json!([{ "label": "Since HEAD", "value": "1 modified" }])
+    );
+
+    // A missing index is an error, not a diagram without its marks; a label
+    // needs an index.
+    let (status, _, stderr) = graph(&[
+        "diagram",
+        "counter.asl",
+        "--format",
+        "graph",
+        "--since",
+        "missing.sqlite",
+    ]);
+    assert_eq!(status, Some(2));
+    assert!(stderr.contains("no index at missing.sqlite"), "{stderr}");
+    let (status, _, stderr) = graph(&["diagram", "counter.asl", "--since-label", "v1"]);
+    assert_eq!(status, Some(2));
+    assert!(stderr.contains("--since"), "{stderr}");
 }
 
 #[test]

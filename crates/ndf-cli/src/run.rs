@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 
 use ndf_compiler::CompilerError;
+use ndf_compiler::adapters::Discovery;
+use ndf_compiler::changes::Changes;
 use ndf_compiler::dependencies::resolve_dependencies;
 use ndf_compiler::diagram::{GraphDocument, failure_document};
 use ndf_compiler::diff::semantic_diff;
@@ -11,7 +13,7 @@ use ndf_compiler::fix::{FixMode, markdown_paths, safe_fix};
 use ndf_compiler::id_allocator::allocate_id;
 use ndf_compiler::index::{BuildProvenance, NdfIndex, build_index};
 use ndf_compiler::manifest::{ProjectLock, ProjectManifest};
-use ndf_compiler::project::{load_project, load_project_graph};
+use ndf_compiler::project::{load_project_at, load_project_graph_with, load_project_with};
 use ndf_compiler::pto_impact::pto_release_impact;
 use ndf_compiler::query::{query_nodes, trace};
 use ndf_compiler::report::{CoveragePolicy, coverage};
@@ -21,7 +23,8 @@ use ndf_core::version::{FORMAT_VERSION, IR_VERSION, TOOL_VERSION};
 use serde_json::{Value, json};
 
 use crate::args::{
-    Arguments, Command, DiagramFormat, DiagramGroup, IdCommand, ImpactCommand, ReportCommand,
+    Arguments, Command, DiagramFormat, DiagramGroup, DiscoverSource, IdCommand, ImpactCommand,
+    ReportCommand,
 };
 use crate::envelope::Envelope;
 
@@ -31,24 +34,55 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
             root,
             output,
             format: _,
+            discover,
+            revision,
         }) => {
-            let (manifest, graph) = project_graph(&root)?;
-            let build = build_index(&graph, &output, &provenance(&root, &manifest))?;
+            let discovery = DiscoverSource::all(&discover);
+            // At a revision, the commit stands for the project's revision; the
+            // normative roots are still the work tree's, which the index must
+            // stay out of.
+            let (manifest, graph, commit) = match revision {
+                Some(revision) => {
+                    let project = load_project_at(&root, &revision, &discovery)?;
+                    let commit = project.tree.commit().to_owned();
+                    (project.loaded.manifest, project.loaded.graph, Some(commit))
+                }
+                None => {
+                    let (manifest, graph) = project_graph(&root, &discovery)?;
+                    (manifest, graph, None)
+                }
+            };
+            let provenance = BuildProvenance {
+                project_commits: vec![(
+                    manifest.project.clone(),
+                    commit.clone().unwrap_or_else(|| revision_of(&root)),
+                )],
+                ..provenance(&root, &manifest)
+            };
+            let build = build_index(&graph, &output, &provenance)?;
+            let mut data = json!({
+                "output": build.output,
+                "semantic_hash": build.semantic_hash,
+                "node_count": build.node_count,
+                "edge_count": build.edge_count,
+            });
+            if let Some(commit) = commit {
+                data["revision"] = json!(commit);
+            }
             Envelope::checked(
                 "build",
                 !has_errors(&graph),
-                json!({
-                    "output": build.output,
-                    "semantic_hash": build.semantic_hash,
-                    "node_count": build.node_count,
-                    "edge_count": build.edge_count,
-                }),
+                data,
                 diagnostic_values(&graph.diagnostics)?,
             )
             .map_err(Into::into)
         }
-        Some(Command::Check { root, format: _ }) => {
-            let (_, graph) = project_graph(&root)?;
+        Some(Command::Check {
+            root,
+            format: _,
+            discover,
+        }) => {
+            let (_, graph) = project_graph(&root, &DiscoverSource::all(&discover))?;
             Envelope::checked(
                 "check",
                 !has_errors(&graph),
@@ -97,11 +131,27 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
                 .map_err(Into::into)
         }
         Some(Command::Report { command }) => match command {
-            ReportCommand::Coverage { index, format: _ } => {
+            ReportCommand::Coverage {
+                index,
+                format: _,
+                manifest,
+                policy,
+                evidence,
+            } => {
+                let policy = match (manifest, policy) {
+                    (Some(manifest), _) => {
+                        // A bare file name has an empty parent, which the
+                        // manifest's root cannot be resolved from.
+                        let manifest = std::path::absolute(&manifest).unwrap_or(manifest);
+                        CoveragePolicy::from_manifest(&ProjectManifest::load(&manifest)?)?
+                    }
+                    (None, Some(name)) => CoveragePolicy::named(name.name())?,
+                    (None, None) => CoveragePolicy::default(),
+                };
                 let index = NdfIndex::open(&index)?;
                 Envelope::success(
                     "report coverage",
-                    coverage(&index, &CoveragePolicy::default())?,
+                    coverage(&index, &policy, evidence)?,
                     Vec::new(),
                 )
                 .map_err(Into::into)
@@ -212,18 +262,45 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
             group,
             workflow,
             view,
+            discover,
+            since,
+            since_label,
         }) => {
             debug_assert_eq!(
                 format,
                 DiagramFormat::Json,
                 "graph output is printed by main"
             );
-            let (document, ok) =
-                diagram_document(&file, group_by(group), workflow.as_deref(), view.as_deref())?;
+            let (document, ok) = diagram_document(
+                &file,
+                group_by(&group),
+                workflow.as_deref(),
+                view.as_deref(),
+                &DiscoverSource::all(&discover),
+                since.as_deref().map(|index| Since {
+                    index,
+                    label: since_label.as_deref(),
+                }),
+            )?;
             Envelope::checked("diagram", ok, document, Vec::new()).map_err(Into::into)
         }
         None => Err(CompilerError::Contract("a command is required".to_owned())),
     }
+}
+
+pub fn group_by(group: &DiagramGroup) -> ndf_compiler::diagram::GroupBy<'_> {
+    match group {
+        DiagramGroup::None => ndf_compiler::diagram::GroupBy::None,
+        DiagramGroup::Refinement => ndf_compiler::diagram::GroupBy::Refinement,
+        DiagramGroup::Domain => ndf_compiler::diagram::GroupBy::Domain,
+        DiagramGroup::Attribute(key) => ndf_compiler::diagram::GroupBy::Attribute(key),
+    }
+}
+
+/// What `ndf diagram --since INDEX [--since-label TEXT]` asks to mark.
+pub struct Since<'a> {
+    pub index: &'a Path,
+    pub label: Option<&'a str>,
 }
 
 /// The diagram of the document at `file`, and whether it is clean: built from
@@ -232,19 +309,17 @@ pub fn run(arguments: Arguments) -> Result<Envelope, CompilerError> {
 /// carrying the reason, so a diagram consumer shows the message where the
 /// diagram would be. A file that is in no NDF project at all is the one hard
 /// error.
-pub fn group_by(group: DiagramGroup) -> ndf_compiler::diagram::GroupBy {
-    match group {
-        DiagramGroup::None => ndf_compiler::diagram::GroupBy::None,
-        DiagramGroup::Refinement => ndf_compiler::diagram::GroupBy::Refinement,
-        DiagramGroup::Domain => ndf_compiler::diagram::GroupBy::Domain,
-    }
-}
-
+///
+/// `discovery` names sources the project does not declare that are read as
+/// well (`--discover`); empty, the project is exactly its declared roots.
+/// `since` marks what changed since an earlier index (`Changes::mark`).
 pub fn diagram_document(
     file: &Path,
-    group: ndf_compiler::diagram::GroupBy,
+    group: ndf_compiler::diagram::GroupBy<'_>,
     workflow: Option<&str>,
     view: Option<&str>,
+    discovery: &[Discovery],
+    since: Option<Since<'_>>,
 ) -> Result<(GraphDocument, bool), CompilerError> {
     // The project's files are matched against the file by absolute path; a
     // relative one (`asl/x.asl`, run from the project root) would find none.
@@ -256,7 +331,7 @@ pub fn diagram_document(
             file.display()
         ))
     })?;
-    let loaded = match load_project(&root) {
+    let loaded = match load_project_with(&root, discovery) {
         Ok(loaded) => loaded,
         Err(error) => return Ok((failure_document(file, error.to_string()), false)),
     };
@@ -270,7 +345,27 @@ pub fn diagram_document(
         workflow,
         view,
     };
-    let document = ndf_compiler::diagram::build_diagram(&request)?;
+    let document = match since {
+        None => ndf_compiler::diagram::build_diagram(&request)?,
+        Some(since) => {
+            // A missing index is the caller's mistake, not the project's: an
+            // error, not a document drawn without the marks it asked for.
+            if !since.index.is_file() {
+                return Err(CompilerError::Contract(format!(
+                    "no index at {}",
+                    since.index.display()
+                )));
+            }
+            let before = NdfIndex::open(since.index)?;
+            let changes = Changes::between(
+                &before,
+                &loaded.graph,
+                &loaded.manifest.project,
+                since.label,
+            )?;
+            ndf_compiler::diagram::build_diagram_with_changes(&request, &changes)?
+        }
+    };
     let clean = document
         .diagnostics
         .iter()
@@ -278,13 +373,16 @@ pub fn diagram_document(
     Ok((document, clean))
 }
 
-fn project_graph(root: &Path) -> Result<(ProjectManifest, Graph), CompilerError> {
-    load_project_graph(root)
+fn project_graph(
+    root: &Path,
+    discovery: &[Discovery],
+) -> Result<(ProjectManifest, Graph), CompilerError> {
+    load_project_graph_with(root, discovery)
 }
 
 fn provenance(root: &Path, manifest: &ProjectManifest) -> BuildProvenance {
     BuildProvenance {
-        project_commits: vec![(manifest.project.clone(), revision(root))],
+        project_commits: vec![(manifest.project.clone(), revision_of(root))],
         format_version: FORMAT_VERSION.to_owned(),
         ir_version: IR_VERSION.to_owned(),
         tool_version: TOOL_VERSION.to_owned(),
@@ -292,7 +390,7 @@ fn provenance(root: &Path, manifest: &ProjectManifest) -> BuildProvenance {
     }
 }
 
-fn revision(root: &Path) -> String {
+fn revision_of(root: &Path) -> String {
     let output = ProcessCommand::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(root)

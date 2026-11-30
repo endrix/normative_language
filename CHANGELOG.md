@@ -6,6 +6,45 @@ All notable changes to NDF are documented here.
 
 ### Added
 
+- PTO-SPEC's tests and decisions, read on request. `--discover pto-tests` on
+  `ndf build`, `ndf check` and `ndf diagram` reads the AVS test records
+  (`tests/asl/**/*.asl` with a `// PTO-TEST:` record) as `test` nodes with a
+  `verifies` edge to each identity they name; a `PTO-UNIT` in a test file is
+  its scaffolding (`NDF-ASL-010` for a malformed record). `--discover pto-adrs`
+  reads the architecture decision records (`docs/status/decisions/ADR-*.md`,
+  JSON front matter only) through a `pto-adr` adapter as `decision` nodes with
+  `affects` and `supersedes` edges (`NDF-ADR-001`, `NDF-ADR-002`). Without the
+  flags a build reads exactly the declared roots. `ndf report coverage` takes
+  `--manifest` (the project's `policies.coverage.population`, a list of query
+  expressions), `--policy pto-executable` (instructions and models) and
+  `--evidence` (`population` and `verified_by`); without them the report is
+  unchanged. `ndf diagram` folds a PTO test or ADR that only points at a
+  document's clauses into them (`5 tests`, `2 ADRs`, with `Verified by` and
+  `Decided by` facts), stops a trace at them, keeps their files out of the
+  overview and outline, and offers the `affects` view in a project with ADRs.
+  `--group attribute:<key>` groups clauses by an attribute's value.
+  `ndf build --revision REV` builds the project as it was at a Git revision,
+  read from the repository's objects without touching its index or work tree;
+  graph dependencies are read at their locked commits from their checkouts'
+  objects, tool-only dependencies are not verified (`NDF-REV-001` to
+  `NDF-REV-003`).
+- A PTO ASL unit carries `asl_digest`, a SHA-256 of its file's ASL code and
+  machine records with comments, layout and the `PTO-REVIEW` record left out
+  (units of one file share it), and `ndf diff` reports a unit whose
+  fingerprint changed as modified. PTO release
+  impact ignores it. The PTO adapter's golden outputs gain the attribute and
+  nothing else. To compare a binary from before it with
+  `scripts/check-markdown-parity`, pass
+  `--allow scripts/parity-allow-asl-digest.txt`.
+- An index built with `--revision` or `--discover` records nothing of how it
+  was built, so it cannot be told from a release build by reading it: keep it
+  out of release inputs.
+- `ndf diagram --since INDEX [--since-label TEXT]` marks what changed since an
+  earlier index (`ndf diff`'s rules): a badge and a fact on each changed clause,
+  a count on each document of the overview, totals and removed clauses in the
+  view's facts. Without the flag the diagram is unchanged.
+  `scripts/check-markdown-parity` compares two `ndf` binaries on Markdown
+  projects byte for byte.
 - `ndf diagram` emits one document as a diagram graph document (`--format
   graph` for a diagram consumer, `--format json` for the envelope, `--group
   refinement|domain` for one container per layer or domain), with header

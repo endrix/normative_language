@@ -2,11 +2,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ndf_compiler::adapters::Discovery;
 use ndf_compiler::diagram::{
     DiagramRequest, GraphDocument, GroupBy, ROOT_SCOPE, VIEWS, build_diagram,
-    document_relative_path, export_payload, failure_document, file_uri,
+    build_diagram_with_changes, document_relative_path, export_payload, failure_document, file_uri,
 };
-use ndf_compiler::project::{find_project_root, load_project};
+use ndf_compiler::project::{find_project_root, load_project, load_project_with};
 use serde_json::Value;
 use tempfile::tempdir;
 
@@ -1312,6 +1313,671 @@ fn a_file_uri_percent_encodes_what_a_consumer_would() {
     );
 }
 
+/// A diagram of the PTO fixture with two units, their contracts and four
+/// tests: one verifying the widget, one the widget and the gadget, one the
+/// gadget, and one depending on the widget through its scaffold.
+fn pto_diagram(
+    file: &str,
+    workflow: Option<&str>,
+    view: Option<&str>,
+    discovery: &[Discovery],
+) -> GraphDocument {
+    pto_grouped(file, workflow, view, discovery, GroupBy::None)
+}
+
+fn pto_grouped(
+    file: &str,
+    workflow: Option<&str>,
+    view: Option<&str>,
+    discovery: &[Discovery],
+    group: GroupBy,
+) -> GraphDocument {
+    let root = repository()
+        .join("tests/fixtures/pto-asl-diagram")
+        .canonicalize()
+        .unwrap();
+    let loaded = load_project_with(&root, discovery).unwrap();
+    build_diagram(&DiagramRequest {
+        project_root: &root,
+        manifest: &loaded.manifest,
+        graph: &loaded.graph,
+        dependencies: &loaded.dependencies,
+        file: &root.join(file),
+        group,
+        workflow,
+        view,
+    })
+    .unwrap()
+}
+
+fn drawn(document: &GraphDocument) -> BTreeSet<String> {
+    document
+        .graph
+        .nodes
+        .iter()
+        .map(|node| node.id.trim_start_matches("node:scope:root:").to_owned())
+        .collect()
+}
+
+#[test]
+fn a_pto_test_that_only_verifies_is_a_count_on_its_clauses() {
+    let document = pto_diagram("asl/widget.asl", None, None, &[Discovery::PtoTests]);
+
+    // The two tests that only verify are not drawn; the scaffolded one,
+    // which depends on the widget, is, with its edges.
+    assert_eq!(
+        drawn(&document),
+        BTreeSet::from(
+            [
+                "PTO-AVS-TILE-WIDGET-UNIT-001",
+                "PTO-TILE-WIDGET",
+                "PTO-TILE-WIDGET-CONTRACT-001",
+            ]
+            .map(str::to_owned)
+        )
+    );
+    assert!(
+        document.graph.edges.iter().all(|edge| {
+            !edge.from.contains("WIDGET-EXEC") && !edge.from.contains("WIDGET-FAULT")
+        })
+    );
+
+    let contract = document
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id.ends_with("PTO-TILE-WIDGET-CONTRACT-001"))
+        .unwrap();
+    let badges: Vec<&str> = contract.meta["badges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|badge| badge["text"].as_str().unwrap())
+        .collect();
+    assert!(badges.contains(&"2 tests"), "{badges:?}");
+    let facts = contract.meta["facts"].as_array().unwrap();
+    let labels: Vec<&str> = facts
+        .iter()
+        .map(|fact| fact["label"].as_str().unwrap())
+        .collect();
+    let verified = labels.iter().position(|&label| label == "Verified by");
+    assert!(
+        verified.is_some() && verified < labels.iter().position(|&label| label == "Trace"),
+        "{labels:?}"
+    );
+    let value = facts[verified.unwrap()]["value"].as_str().unwrap();
+    let lines: Vec<&str> = value.lines().collect();
+    assert_eq!(lines[0], "1 execution, 1 fault");
+    assert!(lines[1].starts_with("- execution [`PTO-AVS-TILE-WIDGET-EXEC-001`]("));
+    assert!(
+        lines[1]
+            .ends_with("tests/asl/widget/widget-exec-001.asl#L2): A widget publishes its result")
+    );
+    assert!(lines[2].starts_with("- fault [`PTO-AVS-TILE-WIDGET-FAULT-001`]("));
+    assert!(lines[2].contains("widget-fault-001.asl#L1)"));
+
+    // Without discovery there is nothing to fold.
+    let declared = pto_diagram("asl/widget.asl", None, None, &[]);
+    assert_eq!(
+        drawn(&declared),
+        BTreeSet::from(["PTO-TILE-WIDGET", "PTO-TILE-WIDGET-CONTRACT-001"].map(str::to_owned))
+    );
+}
+
+#[test]
+fn a_verifies_trace_draws_the_tests_and_stops_at_them() {
+    let trace = pto_diagram(
+        "asl/widget.asl",
+        Some("PTO-TILE-WIDGET-CONTRACT-001"),
+        Some("verifies"),
+        &[Discovery::PtoTests],
+    );
+    // Not the gadget the fault test also verifies, nor the gadget's test.
+    assert_eq!(
+        drawn(&trace),
+        BTreeSet::from(
+            [
+                "PTO-AVS-TILE-WIDGET-EXEC-001",
+                "PTO-AVS-TILE-WIDGET-FAULT-001",
+                "PTO-TILE-WIDGET-CONTRACT-001",
+            ]
+            .map(str::to_owned)
+        )
+    );
+    assert_eq!(trace.graph.edges.len(), 2);
+
+    // A test the trace starts from is followed: the clauses it verifies, and
+    // their tests, which stop it.
+    let from_test = pto_diagram(
+        "tests/asl/widget/widget-fault-001.asl",
+        None,
+        Some("verifies"),
+        &[Discovery::PtoTests],
+    );
+    assert_eq!(
+        drawn(&from_test),
+        BTreeSet::from(
+            [
+                "PTO-AVS-TILE-GADGET-BOUND-001",
+                "PTO-AVS-TILE-WIDGET-EXEC-001",
+                "PTO-AVS-TILE-WIDGET-FAULT-001",
+                "PTO-TILE-GADGET-CONTRACT-001",
+                "PTO-TILE-WIDGET-CONTRACT-001",
+            ]
+            .map(str::to_owned)
+        )
+    );
+}
+
+#[test]
+fn test_files_are_documents_the_overview_and_outline_do_not_list() {
+    let declared = pto_diagram("ndf.yaml", None, None, &[]);
+    let discovered = pto_diagram("ndf.yaml", None, None, &[Discovery::PtoTests]);
+
+    assert_eq!(discovered.hierarchy, declared.hierarchy);
+    assert_eq!(discovered.graph.nodes, declared.graph.nodes);
+    assert_eq!(discovered.graph.edges, declared.graph.edges);
+    let facts = |document: &GraphDocument| -> Vec<(String, String)> {
+        document.graph.meta["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|fact| {
+                (
+                    fact["label"].as_str().unwrap().to_owned(),
+                    fact["value"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let pairs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|&(label, value)| (label.to_owned(), value.to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        facts(&declared),
+        pairs(&[
+            ("Project", "pto-spec"),
+            ("Documents", "2"),
+            ("Clauses", "4"),
+            ("Edges", "0"),
+        ])
+    );
+    assert_eq!(
+        facts(&discovered),
+        pairs(&[
+            ("Project", "pto-spec"),
+            ("Documents", "2"),
+            ("Clauses", "4"),
+            ("Tests", "4"),
+            ("Edges", "6"),
+        ])
+    );
+
+    // Opened, a test file is drawn: its test and the clauses it verifies.
+    let opened = pto_diagram(
+        "tests/asl/widget/widget-fault-001.asl",
+        None,
+        None,
+        &[Discovery::PtoTests],
+    );
+    assert_eq!(
+        drawn(&opened),
+        BTreeSet::from(
+            [
+                "PTO-AVS-TILE-WIDGET-FAULT-001",
+                "PTO-TILE-GADGET-CONTRACT-001",
+                "PTO-TILE-WIDGET-CONTRACT-001",
+            ]
+            .map(str::to_owned)
+        )
+    );
+}
+
+fn badges(document: &GraphDocument, local_id: &str) -> Vec<String> {
+    let node = document
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == format!("node:scope:root:{local_id}"))
+        .unwrap_or_else(|| panic!("{local_id} is drawn"));
+    node.meta["badges"]
+        .as_array()
+        .map(|badges| {
+            badges
+                .iter()
+                .map(|badge| badge["text"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn fact(document: &GraphDocument, local_id: &str, label: &str) -> Option<String> {
+    let node = document
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == format!("node:scope:root:{local_id}"))?;
+    node.meta["facts"]
+        .as_array()?
+        .iter()
+        .find(|fact| fact["label"] == label)
+        .map(|fact| fact["value"].as_str().unwrap().to_owned())
+}
+
+fn view_ids(document: &GraphDocument) -> Vec<String> {
+    document.graph.meta["views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|view| view["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_pto_adr_that_only_affects_is_a_count_on_its_clauses() {
+    let both = [Discovery::PtoTests, Discovery::PtoAdrs];
+    let document = pto_diagram("asl/widget.asl", None, None, &both);
+    let tests_only = pto_diagram("asl/widget.asl", None, None, &[Discovery::PtoTests]);
+
+    // No ADR is drawn: the drawing is the one the tests alone give.
+    assert_eq!(drawn(&document), drawn(&tests_only));
+    assert_eq!(document.graph.edges, tests_only.graph.edges);
+
+    // The contract counts its two ADRs after its tests, and lists them by
+    // status, each linked to its record.
+    assert_eq!(
+        badges(&document, "PTO-TILE-WIDGET-CONTRACT-001"),
+        ["L1", "2 tests", "2 ADRs"]
+    );
+    let decided = fact(&document, "PTO-TILE-WIDGET-CONTRACT-001", "Decided by").unwrap();
+    let lines: Vec<&str> = decided.lines().collect();
+    assert_eq!(lines[0], "1 accepted, 1 superseded");
+    assert!(
+        lines[1].starts_with("- accepted [`ADR-TILE-0002`](")
+            && lines[1].ends_with(
+                "/docs/status/decisions/ADR-TILE-0002-widget-and-gadget.md#L3): A gadget accepts what a widget publishes"
+            ),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].starts_with("- superseded [`ADR-TILE-0001`]("),
+        "{}",
+        lines[2]
+    );
+    assert_eq!(lines.len(), 3);
+    // The unit an ADR names counts it too.
+    assert_eq!(badges(&document, "PTO-TILE-WIDGET"), ["1 ADR"]);
+    // Every unit offers the decisions' trace, since the project has ADRs.
+    assert_eq!(
+        view_ids(&document),
+        ["refines", "verifies", "depends-on", "affects"]
+    );
+    assert_eq!(view_ids(&tests_only), ["refines", "verifies", "depends-on"]);
+}
+
+#[test]
+fn an_affects_trace_draws_the_adrs_and_stops_at_them() {
+    let adrs = [Discovery::PtoAdrs];
+    // From a clause: its two ADRs, and not what else the accepted one affects.
+    let clause = pto_diagram(
+        "asl/widget.asl",
+        Some("PTO-TILE-WIDGET-CONTRACT-001"),
+        Some("affects"),
+        &adrs,
+    );
+    assert_eq!(
+        drawn(&clause),
+        BTreeSet::from(
+            [
+                "ADR-TILE-0001",
+                "ADR-TILE-0002",
+                "PTO-TILE-WIDGET-CONTRACT-001"
+            ]
+            .map(str::to_owned)
+        )
+    );
+    assert_eq!(clause.graph.edges.len(), 2);
+
+    // From an ADR: everything it affects, and the other ADRs on those
+    // clauses, as leaves (the trace runs both ways).
+    let decision = pto_diagram(
+        "docs/status/decisions/ADR-TILE-0002-widget-and-gadget.md",
+        Some("ADR-TILE-0002"),
+        Some("affects"),
+        &adrs,
+    );
+    assert_eq!(
+        drawn(&decision),
+        BTreeSet::from(
+            [
+                "ADR-TILE-0001",
+                "ADR-TILE-0002",
+                "PTO-TILE-GADGET-CONTRACT-001",
+                "PTO-TILE-WIDGET",
+                "PTO-TILE-WIDGET-CONTRACT-001",
+            ]
+            .map(str::to_owned)
+        )
+    );
+}
+
+#[test]
+fn adr_files_are_documents_the_overview_and_outline_do_not_list() {
+    let declared = pto_diagram("ndf.yaml", None, None, &[]);
+    let discovered = pto_diagram(
+        "ndf.yaml",
+        None,
+        None,
+        &[Discovery::PtoTests, Discovery::PtoAdrs],
+    );
+
+    // The same overview, but for the decisions' trace each unit offers.
+    assert_eq!(discovered.hierarchy, declared.hierarchy);
+    assert_eq!(drawn(&discovered), drawn(&declared));
+    assert_eq!(discovered.graph.edges, declared.graph.edges);
+    let without_views = |document: &GraphDocument| {
+        let mut nodes = document.graph.nodes.clone();
+        for node in &mut nodes {
+            node.meta.remove("views");
+        }
+        nodes
+    };
+    assert_eq!(without_views(&discovered), without_views(&declared));
+    assert_eq!(
+        view_ids(&discovered).last().map(String::as_str),
+        Some("affects")
+    );
+    let facts: Vec<(&str, &str)> = discovered.graph.meta["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fact| {
+            (
+                fact["label"].as_str().unwrap(),
+                fact["value"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("Project", "pto-spec"),
+            ("Documents", "2"),
+            ("Clauses", "4"),
+            ("Tests", "4"),
+            ("Decisions", "3"),
+            ("Edges", "12"),
+        ]
+    );
+
+    // Opened, an ADR is drawn with what it affects.
+    let opened = pto_diagram(
+        "docs/status/decisions/ADR-TILE-0003-gadget-draft.md",
+        None,
+        None,
+        &[Discovery::PtoAdrs],
+    );
+    assert_eq!(
+        drawn(&opened),
+        BTreeSet::from(["ADR-TILE-0003", "PTO-TILE-GADGET"].map(str::to_owned))
+    );
+}
+
+#[test]
+fn a_group_is_none_refinement_domain_or_an_attribute() {
+    assert_eq!(GroupBy::parse("none"), Some(GroupBy::None));
+    assert_eq!(GroupBy::parse("refinement"), Some(GroupBy::Refinement));
+    assert_eq!(GroupBy::parse("domain"), Some(GroupBy::Domain));
+    assert_eq!(
+        GroupBy::parse("attribute:surface"),
+        Some(GroupBy::Attribute("surface"))
+    );
+    assert_eq!(
+        GroupBy::parse("attribute:test_kind"),
+        Some(GroupBy::Attribute("test_kind"))
+    );
+    for invalid in [
+        "attribute:",
+        "attribute:Surface",
+        "attribute:a b",
+        "surface",
+        "layer",
+        "",
+    ] {
+        assert_eq!(GroupBy::parse(invalid), None, "{invalid}");
+    }
+}
+
+#[test]
+fn grouping_by_an_attribute_puts_each_clause_in_its_value_and_the_outline_follows() {
+    let document = pto_grouped(
+        "asl/widget.asl",
+        None,
+        None,
+        &[],
+        GroupBy::Attribute("surface"),
+    );
+
+    // The unit has a surface, the contract none: it stays at the root.
+    let scopes: Vec<(&str, &[String], Option<u32>)> = document
+        .graph
+        .subgraphs
+        .iter()
+        .map(|scope| (scope.label.as_str(), scope.nodes.as_slice(), scope.rank))
+        .collect();
+    assert_eq!(
+        scopes,
+        [(
+            "tile",
+            &["node:scope:root:PTO-TILE-WIDGET".to_owned()][..],
+            None
+        )]
+    );
+    let scope_of = |id: &str| {
+        document
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id == format!("node:scope:root:{id}"))
+            .map(|node| node.scope.as_str())
+    };
+    assert_eq!(scope_of("PTO-TILE-WIDGET"), Some("scope:group:tile"));
+    assert_eq!(scope_of("PTO-TILE-WIDGET-CONTRACT-001"), Some(ROOT_SCOPE));
+
+    // The outline groups each document's clauses the same way.
+    let outline = serde_json::to_value(&document.hierarchy).unwrap();
+    let widget = outline["children"][0]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["workflowName"] == "widget")
+        .unwrap();
+    let groups: Vec<(&str, &str)> = widget["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["label"].as_str().unwrap(),
+                row["path"][1].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            ("no surface", "surface:no surface"),
+            ("tile", "surface:tile")
+        ]
+    );
+}
+
+#[test]
+fn changes_since_an_earlier_index_are_marked_on_the_clauses_documents_and_view() {
+    use ndf_compiler::changes::Changes;
+    use ndf_compiler::index::{BuildProvenance, NdfIndex, build_index};
+
+    let root = repository()
+        .join("tests/fixtures/pto-asl-diagram")
+        .canonicalize()
+        .unwrap();
+    let loaded = load_project(&root).unwrap();
+    // The earlier side differs from the project now in one way per change.
+    let mut before = loaded.graph.clone();
+    let node = |graph: &ndf_core::model::Graph, id: &str| -> usize {
+        graph
+            .nodes
+            .iter()
+            .position(|node| node.id.local_id() == id)
+            .unwrap()
+    };
+    let at = node(&before, "PTO-TILE-WIDGET-CONTRACT-001");
+    before.nodes[at].body = "A widget MUST publish.".to_owned();
+    let at = node(&before, "PTO-TILE-WIDGET");
+    before.nodes[at]
+        .attributes
+        .insert("asl_digest".to_owned(), "0".repeat(64));
+    let at = node(&before, "PTO-TILE-GADGET");
+    before.nodes[at].source.line += 1;
+    let contract = node(&before, "PTO-TILE-WIDGET-CONTRACT-001");
+    let mut retired = before.nodes[contract].clone();
+    retired.id = ndf_core::identity::NodeId::new("pto-spec", "PTO-TILE-WIDGET-OLD-001").unwrap();
+    before.nodes.push(retired);
+    let added = node(&before, "PTO-TILE-GADGET-CONTRACT-001");
+    let added_id = before.nodes.remove(added).id;
+    before
+        .edges
+        .retain(|edge| edge.source != added_id && edge.target != added_id);
+    let directory = tempdir().unwrap();
+    let index = directory.path().join("before.sqlite");
+    build_index(
+        &before,
+        &index,
+        &BuildProvenance {
+            project_commits: vec![(
+                "pto-spec".to_owned(),
+                "0123456789abcdef".repeat(3)[..40].to_owned(),
+            )],
+            format_version: "0.2".to_owned(),
+            ir_version: "0.1".to_owned(),
+            tool_version: "0.1.0".to_owned(),
+            normative_roots: Vec::new(),
+        },
+    )
+    .unwrap();
+    let changes = Changes::between(
+        &NdfIndex::open(&index).unwrap(),
+        &loaded.graph,
+        "pto-spec",
+        None,
+    )
+    .unwrap();
+    let draw = |file: &str| {
+        build_diagram_with_changes(
+            &DiagramRequest {
+                project_root: &root,
+                manifest: &loaded.manifest,
+                graph: &loaded.graph,
+                dependencies: &loaded.dependencies,
+                file: &root.join(file),
+                group: GroupBy::None,
+                workflow: None,
+                view: None,
+            },
+            &changes,
+        )
+        .unwrap()
+    };
+    let marks = |document: &GraphDocument, id: &str| -> (Vec<Value>, Vec<Value>) {
+        let node = document
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id == format!("node:scope:root:{id}"))
+            .unwrap();
+        let since = |key: &str| -> Vec<Value> {
+            node.meta[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| {
+                    item["label"]
+                        .as_str()
+                        .is_some_and(|label| label.starts_with("Since"))
+                        || matches!(
+                            item["text"].as_str(),
+                            Some("added" | "modified" | "moved" | "relinked")
+                        )
+                        || item["text"]
+                            .as_str()
+                            .is_some_and(|text| text.ends_with(" changed"))
+                })
+                .cloned()
+                .collect()
+        };
+        (since("badges"), since("facts"))
+    };
+
+    // The label is the earlier index's commit, shortened.
+    assert_eq!(changes.label, "0123456789ab");
+    // The document: each changed clause says how, the view adds them up and
+    // lists the clause that is gone.
+    let widget = draw("asl/widget.asl");
+    assert_eq!(
+        marks(&widget, "PTO-TILE-WIDGET"),
+        (
+            vec![serde_json::json!({ "text": "modified", "tone": "warning" })],
+            vec![
+                serde_json::json!({ "label": "Since 0123456789ab", "value": "modified: ASL code" })
+            ]
+        )
+    );
+    assert_eq!(
+        marks(&widget, "PTO-TILE-WIDGET-CONTRACT-001").1,
+        [serde_json::json!({ "label": "Since 0123456789ab", "value": "modified: text" })]
+    );
+    assert_eq!(
+        widget.graph.meta["facts"],
+        serde_json::json!([
+            { "label": "Since 0123456789ab", "value": "2 modified, 1 removed" },
+            {
+                "label": "Removed",
+                "value": "- `PTO-TILE-WIDGET-OLD-001` (asl/widget.asl)",
+                "markdown": true
+            }
+        ])
+    );
+    let gadget = draw("asl/gadget.asl");
+    assert_eq!(
+        marks(&gadget, "PTO-TILE-GADGET-CONTRACT-001").1,
+        [serde_json::json!({ "label": "Since 0123456789ab", "value": "added: new" })]
+    );
+    assert_eq!(
+        marks(&gadget, "PTO-TILE-GADGET").1,
+        [
+            serde_json::json!({ "label": "Since 0123456789ab", "value": "moved: from asl/gadget.asl:2" })
+        ]
+    );
+    // The overview: each document counts its changes.
+    let overview = draw("ndf.yaml");
+    assert_eq!(
+        marks(&overview, "widget"),
+        (
+            vec![serde_json::json!({ "text": "3 changed", "tone": "warning" })],
+            vec![
+                serde_json::json!({ "label": "Since 0123456789ab", "value": "2 modified, 1 removed" })
+            ]
+        )
+    );
+    // Without --since, the same diagram has none of it.
+    let plain = pto_diagram("asl/widget.asl", None, None, &[]);
+    assert!(plain.graph.meta.get("facts").is_none());
+}
+
 /// A project in a temporary directory: `ndf.yaml` and `ndf.lock` with no
 /// dependencies, and `files` (relative path, text).
 fn temporary_project(manifest: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -1427,5 +2093,86 @@ fn a_target_a_clause_names_twice_is_one_edge() {
     assert_eq!(
         ids,
         ["edge:port:node:scope:root:D-002:out->port:node:scope:root:D-001:in:depends-on"]
+    );
+}
+
+#[test]
+fn an_overview_document_with_a_document_node_counts_its_changes_too() {
+    use ndf_compiler::changes::Changes;
+    use ndf_compiler::index::{BuildProvenance, NdfIndex, build_index};
+
+    let root = diagram_fixture_root();
+    let loaded = load_project(&root).unwrap();
+    let mut before = loaded.graph.clone();
+    let at = before
+        .nodes
+        .iter()
+        .position(|node| node.id.local_id() == "FWD-ADM-001")
+        .unwrap();
+    before.nodes[at].body = "An earlier text.".to_owned();
+    let directory = tempdir().unwrap();
+    let index = directory.path().join("before.sqlite");
+    build_index(
+        &before,
+        &index,
+        &BuildProvenance {
+            project_commits: vec![(loaded.manifest.project.clone(), "0".repeat(40))],
+            format_version: "0.2".to_owned(),
+            ir_version: "0.1".to_owned(),
+            tool_version: "0.1.0".to_owned(),
+            normative_roots: Vec::new(),
+        },
+    )
+    .unwrap();
+    let changes = Changes::between(
+        &NdfIndex::open(&index).unwrap(),
+        &loaded.graph,
+        &loaded.manifest.project,
+        Some("v1"),
+    )
+    .unwrap();
+    let overview = build_diagram_with_changes(
+        &DiagramRequest {
+            project_root: &root,
+            manifest: &loaded.manifest,
+            graph: &loaded.graph,
+            dependencies: &loaded.dependencies,
+            file: &root.join("ndf.yaml"),
+            group: GroupBy::None,
+            workflow: None,
+            view: None,
+        },
+        &changes,
+    )
+    .unwrap();
+    let forwarding = overview
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "node:scope:root:DOC-FORWARDING")
+        .unwrap();
+    assert_eq!(forwarding.meta["ndf"]["kind"], "document");
+    assert!(
+        forwarding.meta["badges"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({ "text": "1 changed", "tone": "warning" })),
+        "{:?}",
+        forwarding.meta["badges"]
+    );
+    assert!(
+        forwarding.meta["facts"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({ "label": "Since v1", "value": "1 modified" }))
+    );
+}
+
+#[test]
+fn the_decisions_trace_is_labelled_as_its_view_is_offered() {
+    assert_eq!(ndf_compiler::diagram::view_label("affects"), "Decisions");
+    assert_eq!(
+        ndf_compiler::diagram::view_label("refines"),
+        "Refinement trace"
     );
 }

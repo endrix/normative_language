@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ndf_compiler::diff::semantic_diff;
 use ndf_compiler::index::{BuildProvenance, NdfIndex, build_index};
 use ndf_compiler::pto_impact::{Compatibility, PtoChangeKind, pto_release_impact};
 use ndf_core::identity::NodeId;
@@ -238,4 +239,46 @@ fn state_closure_reference_removal_is_breaking() {
         change.uri == "ndf://pto-spec/PTO-ARCH-STATE-CLOSURE-001"
             && change.kind == PtoChangeKind::Modified
     }));
+}
+
+#[test]
+fn a_change_of_a_units_code_is_a_diff_but_not_a_release_impact() {
+    let directory = tempfile::tempdir().unwrap();
+    let unit = |digest: &str| Node {
+        id: NodeId::parse("ndf://pto-spec/PTO-TILE-WIDGET", None).unwrap(),
+        kind: NodeKind::Source,
+        title: "tile ASL unit PTO-TILE-WIDGET".to_owned(),
+        source: SourceSpan::new("asl/widget.asl", 1).unwrap(),
+        modality: None,
+        refinement: None,
+        domain: Some("tile".to_owned()),
+        status: LifecycleStatus::Active,
+        owner: Some("pto-spec".to_owned()),
+        body: String::new(),
+        attributes: BTreeMap::from([
+            ("pto_entity".to_owned(), "unit".to_owned()),
+            ("asl_digest".to_owned(), digest.repeat(64)),
+        ]),
+    };
+    let release = |name: &str, digest: &str| {
+        let mut graph = graph(&fixture("before.ndf.json"));
+        graph.nodes.push(unit(digest));
+        let output = directory.path().join(format!("{name}.sqlite"));
+        build_index(&graph, &output, &provenance("pto-spec")).unwrap();
+        NdfIndex::open(&output).unwrap()
+    };
+    let before = release("before", "a");
+    let after = release("after", "b");
+    let consumer_path = index(directory.path(), "consumer.ndf.json", "davincioo");
+    let consumer = NdfIndex::open(&consumer_path).unwrap();
+
+    // ndf diff sees the unit's code change.
+    assert_eq!(
+        semantic_diff(&before, &after).unwrap().modified,
+        ["ndf://pto-spec/PTO-TILE-WIDGET"]
+    );
+    // The release impact reads as it did before units had a fingerprint.
+    let impact = pto_release_impact(&before, &after, &consumer).unwrap();
+    assert_eq!(impact.compatibility, Compatibility::Compatible);
+    assert!(impact.changes.is_empty(), "{:?}", impact.changes);
 }

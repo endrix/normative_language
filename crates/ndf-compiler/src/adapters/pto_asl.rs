@@ -8,14 +8,20 @@ use ndf_core::model::{
     SourceSpan,
 };
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::CompilerError;
 use crate::manifest::ProjectManifest;
+
+/// The unit attribute that fingerprints its file's content (see
+/// [`asl_digest`]).
+pub const ASL_DIGEST: &str = "asl_digest";
 
 const METADATA_PREFIX: &str = "// ndf: ";
 const UNIT_PREFIX: &str = "// PTO-UNIT: ";
 const INSTRUCTION_PREFIX: &str = "// PTO-INSTRUCTION: ";
 const STATE_PREFIX: &str = "// PTO-STATE: ";
+const TEST_PREFIX: &str = "// PTO-TEST: ";
 const SYNTHETIC_DECODER_ALIAS: &str = "generated:decoders";
 const SYNTHETIC_DECODER_ID: &str = "PTO-SYNTHETIC-GENERATED-DECODERS";
 const STATE_SCOPES: &[&str] = &["pe", "bundle", "core", "memory-agent", "acr", "system"];
@@ -38,6 +44,15 @@ pub fn instruction_clause_id(surface: &str, mnemonic: &str) -> Result<String, Co
         ));
     }
     Ok(format!("PTO-INST-{surface}-{mnemonic}"))
+}
+
+/// The line of the first PTO test record in an ASL text, if it has one: the
+/// mark that makes the file a test file, and the one `--discover pto-tests`
+/// looks for.
+pub fn test_record_line(text: &str) -> Option<u32> {
+    text.lines()
+        .position(|line| line.starts_with(TEST_PREFIX))
+        .map(|index| (index + 1) as u32)
 }
 
 pub fn parse_pto_asl(path: &Path, project: &ProjectManifest) -> Result<ParseResult, CompilerError> {
@@ -67,11 +82,25 @@ pub fn parse_pto_asl_text(
     let mut synthetic_decoder_emitted = false;
     let mut file_unit_id = None;
     let variables = declared_variables(text);
+    let digest = asl_digest(text);
     let mut state_sources = BTreeMap::new();
     let mut state_members = BTreeSet::new();
+    // A test file is read for its PTO-TEST record; a PTO-UNIT beside it is
+    // the test's own scaffolding, folded into the test node (test_entities).
+    let test_line = test_record_line(text);
+    let mut test_records = Vec::new();
+    let mut scaffold_records = Vec::new();
 
     for (index, line) in text.lines().enumerate() {
         let line_number = (index + 1) as u32;
+        if active_id.is_none() && line.starts_with(TEST_PREFIX) {
+            test_records.push((line_number, line));
+            continue;
+        }
+        if active_id.is_none() && test_line.is_some() && line.starts_with(UNIT_PREFIX) {
+            scaffold_records.push((line_number, line));
+            continue;
+        }
         if active_id.is_none() && line.starts_with(STATE_PREFIX) {
             let metadata = match json_object_metadata(line, STATE_PREFIX, &path, line_number) {
                 Ok(metadata) => metadata,
@@ -155,13 +184,15 @@ pub fn parse_pto_asl_text(
             } else {
                 None
             };
-            let unit = match unit_node(&metadata, &path, line_number, project)? {
+            let mut unit = match unit_node(&metadata, &path, line_number, project)? {
                 Ok(node) => node,
                 Err(diagnostic) => {
                     diagnostics.push(diagnostic);
                     continue;
                 }
             };
+            unit.attributes
+                .insert(ASL_DIGEST.to_owned(), digest.clone());
             if let Some(existing_source) = unit_sources.get(&unit.id).cloned() {
                 diagnostics.push(Diagnostic {
                     code: "NDF-ASL-006".to_owned(),
@@ -381,11 +412,229 @@ pub fn parse_pto_asl_text(
             Some(node_id(project, &active)?),
         ));
     }
+    if let Some(first_line) = test_line {
+        let mut tests =
+            test_entities(first_line, &test_records, &scaffold_records, &path, project)?;
+        nodes.append(&mut tests.nodes);
+        edges.append(&mut tests.edges);
+        diagnostics.append(&mut tests.diagnostics);
+    }
     Ok(ParseResult {
         nodes,
         edges,
         diagnostics,
     })
+}
+
+/// The test node of a test file: one `NodeKind::Test` per PTO-TEST record,
+/// `verifies` to each of its requirements, and, from a PTO-UNIT scaffold in
+/// the same file, its unit id as `scaffold_unit` and its dependencies as
+/// `depends-on`. The scaffold is not a unit: it names mnemonics in its
+/// classification and may depend on a clause, which a unit may not.
+fn test_entities(
+    first_line: u32,
+    tests: &[(u32, &str)],
+    scaffolds: &[(u32, &str)],
+    path: &str,
+    project: &ProjectManifest,
+) -> Result<ParseResult, CompilerError> {
+    let mut result = ParseResult {
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let Some(&(line, record)) = tests.first() else {
+        // `test_record_line` saw a PTO-TEST line, but it sat inside an NDF
+        // region, where it is body text.
+        result.diagnostics.push(invalid_test_metadata(
+            "PTO-TEST record inside an NDF region",
+            path,
+            first_line,
+            None,
+        ));
+        return Ok(result);
+    };
+    for &(extra, _) in &tests[1..] {
+        result.diagnostics.push(invalid_test_metadata(
+            "more than one PTO-TEST record in one file",
+            path,
+            extra,
+            None,
+        ));
+    }
+    let metadata = match json_record(record, TEST_PREFIX) {
+        Ok(metadata) => metadata,
+        Err(detail) => {
+            result
+                .diagnostics
+                .push(invalid_test_metadata(detail, path, line, None));
+            return Ok(result);
+        }
+    };
+    let Some(id) = non_empty_str(&metadata, "id") else {
+        result
+            .diagnostics
+            .push(invalid_test_metadata("missing string id", path, line, None));
+        return Ok(result);
+    };
+    let subject = node_id(project, id).ok();
+    let fields = (|| {
+        if !valid_clause_id(id) {
+            return Err("id must be a PTO-prefixed uppercase identity".to_owned());
+        }
+        let unit = non_empty_str(&metadata, "source").ok_or("missing string source")?;
+        // Empty is valid: such a test covers only its unit (`source`).
+        let requirements = required_string_array(&metadata, "requirements")
+            .ok_or("requirements must be an array of non-empty strings")?;
+        if let Some(invalid) = requirements.iter().find(|value| !valid_clause_id(value)) {
+            return Err(format!("requirement is not a PTO identity: {invalid}"));
+        }
+        let kind = non_empty_str(&metadata, "kind").ok_or("missing string kind")?;
+        let summary = non_empty_str(&metadata, "summary").ok_or("missing string summary")?;
+        let pass_condition =
+            non_empty_str(&metadata, "pass_condition").ok_or("missing string pass_condition")?;
+        let related = required_string_array(&metadata, "related_sources")
+            .ok_or("related_sources must be an array of non-empty strings")?;
+        Ok((unit, requirements, kind, summary, pass_condition, related))
+    })();
+    let (unit, requirements, kind, summary, pass_condition, related) = match fields {
+        Ok(fields) => fields,
+        Err(detail) => {
+            result
+                .diagnostics
+                .push(invalid_test_metadata(detail, path, line, subject));
+            return Ok(result);
+        }
+    };
+
+    let mut scaffold = None;
+    for (index, &(scaffold_line, scaffold_record)) in scaffolds.iter().enumerate() {
+        let parsed = (|| {
+            if index > 0 {
+                return Err("more than one PTO-UNIT record in a test file".to_owned());
+            }
+            let metadata = json_record(scaffold_record, UNIT_PREFIX)
+                .map_err(|detail| format!("test unit record: {detail}"))?;
+            let unit_id = non_empty_str(&metadata, "id")
+                .filter(|value| valid_clause_id(value))
+                .ok_or("test unit record needs a PTO-prefixed uppercase id")?
+                .to_owned();
+            let dependencies = required_string_array(&metadata, "depends_on")
+                .ok_or("test unit record: depends_on must be an array of non-empty strings")?;
+            if let Some(unsupported) = dependencies
+                .iter()
+                .find(|value| !valid_clause_id(value) && **value != SYNTHETIC_DECODER_ALIAS)
+            {
+                return Err(format!("unsupported test unit dependency: {unsupported}"));
+            }
+            let dependencies = dependencies
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            Ok((unit_id, dependencies))
+        })();
+        match parsed {
+            Ok((unit_id, dependencies)) => scaffold = Some((scaffold_line, unit_id, dependencies)),
+            Err(detail) => result.diagnostics.push(invalid_test_metadata(
+                detail,
+                path,
+                scaffold_line,
+                subject.clone(),
+            )),
+        }
+    }
+
+    let id = node_id(project, id)?;
+    let source = SourceSpan::new(path, line).expect("positive ASL line");
+    let mut attributes = BTreeMap::from([
+        ("pto_entity".to_owned(), "test".to_owned()),
+        ("test_kind".to_owned(), kind.to_owned()),
+        ("unit".to_owned(), unit.to_owned()),
+    ]);
+    if !related.is_empty() {
+        attributes.insert("related_sources".to_owned(), related.join(","));
+    }
+    for requirement in requirements {
+        result.edges.push(
+            Edge::new(
+                id.clone(),
+                node_id(project, requirement)?,
+                "verifies",
+                Some(source.clone()),
+            )
+            .expect("non-empty built-in edge type"),
+        );
+    }
+    if let Some((scaffold_line, unit_id, dependencies)) = scaffold {
+        let scaffold_source = SourceSpan::new(path, scaffold_line).expect("positive ASL line");
+        for dependency in dependencies {
+            result.edges.push(
+                Edge::new(
+                    id.clone(),
+                    unit_dependency_id(&dependency, project)?,
+                    "depends-on",
+                    Some(scaffold_source.clone()),
+                )
+                .expect("non-empty built-in edge type"),
+            );
+            // As a unit's: the node it names, kept once per project
+            // (parse_project), whichever file emits it first.
+            if dependency == SYNTHETIC_DECODER_ALIAS
+                && !result
+                    .nodes
+                    .iter()
+                    .any(|node| node.id.local_id() == SYNTHETIC_DECODER_ID)
+            {
+                result.nodes.push(synthetic_decoder_node(project)?);
+            }
+        }
+        attributes.insert("scaffold_unit".to_owned(), unit_id);
+    }
+    result.nodes.push(Node {
+        id,
+        kind: NodeKind::Test,
+        title: summary.to_owned(),
+        source,
+        modality: None,
+        refinement: None,
+        domain: None,
+        status: LifecycleStatus::Active,
+        owner: Some("pto-spec".to_owned()),
+        body: pass_condition.to_owned(),
+        attributes,
+    });
+    Ok(result)
+}
+
+fn invalid_test_metadata(
+    detail: impl Into<String>,
+    path: &str,
+    line: u32,
+    subject: Option<NodeId>,
+) -> Diagnostic {
+    diagnostic(
+        "NDF-ASL-010",
+        format!("invalid PTO test metadata: {}", detail.into()),
+        path,
+        line,
+        "Provide one PTO-TEST record with id, source, requirements, kind, summary, pass_condition, and related_sources of the documented types.",
+        subject,
+    )
+}
+
+fn json_record(line: &str, prefix: &str) -> Result<Map<String, Value>, String> {
+    match serde_json::from_str(&line[prefix.len()..]) {
+        Ok(Value::Object(metadata)) => Ok(metadata),
+        Ok(_) => Err("expected a JSON object".to_owned()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn non_empty_str<'a>(metadata: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
+    metadata
+        .get(name)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
 }
 
 fn json_object_metadata(
@@ -944,6 +1193,96 @@ pub struct AslDeclaration {
 /// The declarations an ASL file makes at its top level, in file order: the
 /// ones written from the first column, after their `pure`, `readonly`,
 /// `impure`, `noreturn` or `impdef` qualifiers.
+/// The fingerprint of an ASL unit's content, so a change to its code is a
+/// change to its node (`ndf diff`): SHA-256, in hexadecimal, of
+/// - its ASL code, comments taken out, and
+/// - its machine records, the `// PTO-<NAME>: {...}` JSON lines, in file
+///   order, but `PTO-REVIEW`, which says who reviewed it and how, not what
+///   it does,
+///
+/// each compacted: whitespace outside string literals is dropped, but for
+/// one space between two word characters, so a reformatting is not a change
+/// and `a b` is not `ab`. Prose comments, the `DOC-` and `NDF-` markers, the
+/// clauses' text (compared as their own bodies) and annotations such as
+/// `// PTO-REQ-...: prose` are left out.
+pub fn asl_digest(text: &str) -> String {
+    let mut content = String::new();
+    compact(text, true, &mut content);
+    for line in text.lines() {
+        let Some(record) = line.trim_start().strip_prefix("// PTO-") else {
+            continue;
+        };
+        let Some((name, json)) = record.split_once(": ") else {
+            continue;
+        };
+        let machine = !name.is_empty()
+            && name.chars().all(|character| {
+                character.is_ascii_uppercase() || character.is_ascii_digit() || character == '-'
+            });
+        if machine && name != "REVIEW" && json.trim_start().starts_with('{') {
+            content.push_str("\nPTO-");
+            content.push_str(name);
+            content.push(':');
+            compact(json, false, &mut content);
+        }
+    }
+    Sha256::digest(content.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Append `text` to `out` compacted (see [`asl_digest`]), its `//` and
+/// `/* */` comments taken out when `code`. String literals are kept as they
+/// are, escapes included.
+fn compact(text: &str, code: bool, out: &mut String) {
+    let word = |character: char| character.is_alphanumeric() || character == '_';
+    let mut gap = false;
+    let push = |character: char, gap: &mut bool, out: &mut String| {
+        if *gap && out.chars().next_back().is_some_and(word) && word(character) {
+            out.push(' ');
+        }
+        *gap = false;
+        out.push(character);
+    };
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '/' if code && characters.peek() == Some(&'/') => {
+                while characters.next_if(|next| *next != '\n').is_some() {}
+                gap = true;
+            }
+            '/' if code && characters.peek() == Some(&'*') => {
+                characters.next();
+                let mut previous = '\0';
+                for next in characters.by_ref() {
+                    if previous == '*' && next == '/' {
+                        break;
+                    }
+                    previous = next;
+                }
+                gap = true;
+            }
+            '"' => {
+                push('"', &mut gap, out);
+                let mut escaped = false;
+                for next in characters.by_ref() {
+                    out.push(next);
+                    if escaped {
+                        escaped = false;
+                    } else if next == '\\' {
+                        escaped = true;
+                    } else if next == '"' {
+                        break;
+                    }
+                }
+            }
+            character if character.is_whitespace() => gap = true,
+            character => push(character, &mut gap, out),
+        }
+    }
+}
+
 pub fn asl_declarations(text: &str) -> Vec<AslDeclaration> {
     const KEYWORDS: &[&str] = &["func", "type", "var", "constant", "config"];
     const QUALIFIERS: &[&str] = &["pure", "readonly", "impure", "noreturn", "impdef"];

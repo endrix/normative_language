@@ -2,6 +2,7 @@
 
 pub mod adapters;
 pub mod baseline;
+pub mod changes;
 pub mod dependencies;
 pub mod diagram;
 pub mod diagram_links;
@@ -17,6 +18,7 @@ pub mod project;
 pub mod pto_impact;
 pub mod query;
 pub mod report;
+pub mod revision;
 pub mod rule_sentence;
 pub mod rules;
 

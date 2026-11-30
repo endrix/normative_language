@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::CompilerError;
+use crate::adapters::pto_asl::ASL_DIGEST;
 use crate::index::{NdfIndex, NodeRecord};
 
 pub type EdgeTuple = [String; 3];
@@ -42,6 +43,19 @@ fn semantic_record(node: &NodeRecord) -> SemanticRecord<'_> {
     )
 }
 
+/// Whether an ASL unit's content changed: both sides carry its fingerprint
+/// and the two differ. A node without one (any Markdown node, or an index an
+/// older `ndf` built) is compared by its fields alone.
+fn content_changed(old: &NodeRecord, new: &NodeRecord) -> bool {
+    match (
+        old.attributes.get(ASL_DIGEST),
+        new.attributes.get(ASL_DIGEST),
+    ) {
+        (Some(old), Some(new)) => old != new,
+        _ => false,
+    }
+}
+
 fn edge_set(index: &NdfIndex) -> Result<BTreeSet<EdgeTuple>, CompilerError> {
     Ok(index
         .all_edges()?
@@ -74,7 +88,7 @@ pub fn semantic_diff(before: &NdfIndex, after: &NdfIndex) -> Result<SemanticDiff
         let new = &after_nodes[uri];
         if old.status != "superseded" && new.status == "superseded" {
             superseded.insert(uri.clone());
-        } else if semantic_record(old) != semantic_record(new) {
+        } else if semantic_record(old) != semantic_record(new) || content_changed(old, new) {
             modified.insert(uri.clone());
         } else if old.source != new.source {
             moved.insert(uri.clone());

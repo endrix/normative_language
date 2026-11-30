@@ -79,6 +79,34 @@ invalid watch contract, `NDF-XREF-002` a missing conformance target,
 `NDF-XREF-003` an undeclared graph namespace, and `NDF-XREF-004` a watched
 identity that has appeared.
 
+### Building an earlier revision
+
+`ndf build --revision REV` builds the project as it was at a Git revision (a
+tag, a branch, a commit, `HEAD~3`), so two releases can be compared with
+`ndf diff` without checking either out:
+
+```bash
+ndf build --root . --revision v0.59.0 --output before.sqlite
+ndf build --root . --output after.sqlite
+ndf diff before.sqlite after.sqlite
+```
+
+The project's files are read from the repository's objects into a temporary
+directory through a private index file. The repository's index, work tree and
+refs are not written, and uncommitted changes play no part, so the index is the
+one a clean checkout of that commit builds, semantic hash included. The answer
+adds the commit as `revision`. A graph dependency is read at the commit that
+revision's `ndf.lock` pins, from the objects of its local checkout, wherever
+that checkout's HEAD is now. A tool-only dependency is not read by a build and
+an old revision has no checkout of it, so it is not verified: a build at a
+revision is not a release build, and the index does not record that it is
+not, so keep it out of release inputs. A PTO-SPEC ASL unit carries a
+fingerprint of its file's code (`asl_digest`, see `docs/adapters/pto-asl.md`),
+so `ndf diff` reports a unit whose code changed as modified. `NDF-REV-001` reports a revision the
+repository does not have (or a root outside a work tree), `NDF-REV-002` a
+revision at which the project had no `ndf.yaml`, and `NDF-REV-003` a locked
+dependency commit its checkout does not have yet.
+
 ### Diagrams
 
 `ndf diagram` emits one unit of a project as the graph document a diagram
@@ -91,8 +119,10 @@ ndf diagram ndf.yaml --format graph                       # the project: one nod
 ndf diagram docs/pipeline.md --format graph --workflow PIPE-ISSUE-001 --view refines
 ```
 
-`--group refinement` (or `domain`) puts the unit's clauses into one container
-per layer or domain; the default, `none`, draws them flat. Each clause carries
+`--group refinement` (or `domain`, or `attribute:<key>`) puts the unit's
+clauses into one container per layer, domain or value of the attribute
+(`attribute:surface` groups PTO-SPEC's clauses by surface); the default,
+`none`, draws them flat. Each clause carries
 badges for its modality, its layer and a status other than active, and a
 `facts` list with its canonical fields and body for a panel to show. A clause
 the document refers to but does not own is drawn once at its edge, external,
@@ -109,6 +139,22 @@ documents added up by type. Every document carries the outline of the project
 (`hierarchy`: the project at the root, one child per document) and the views
 it offers (`meta.views`), so a consumer lists the documents and offers the
 traces without a second export.
+
+`--since INDEX` marks what changed since an earlier index, typically
+`ndf build --revision REV` built with the same `--discover`:
+
+```bash
+ndf build --root . --revision v0.59.0 --output before.sqlite
+ndf diagram docs/pipeline.md --format graph --since before.sqlite --since-label v0.59.0
+```
+
+The project as it is now is compared with the index by `ndf diff`'s rules. A
+changed clause gets a badge (`added`, `modified`, `moved`, `superseded`, or
+`relinked` when only its edges changed) and a `Since v0.59.0` fact saying what
+changed (`text`, `ASL code`, `from a.md:3`). In the overview each document
+counts its changes. The view's facts add them up, for the document or the whole
+project, and list the removed clauses, which cannot be drawn. Without
+`--since-label` the marks name the commit the index records.
 
 `--format graph` prints the bare document for a consumer such as the
 [Dialogram](https://github.com/endrix) `ndf-ide` shell, which parses stdout as
