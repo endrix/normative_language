@@ -17,7 +17,15 @@ use crate::rules::{ValidationPolicy, validate_project_graph};
 /// The nearest ancestor directory of `path` (or `path` itself, when it is a
 /// directory) that holds an `ndf.yaml`.
 pub fn find_project_root(path: &Path) -> Option<PathBuf> {
-    let start = if path.is_dir() { path } else { path.parent()? };
+    // A bare relative name (`docs/x.md`) would walk up to the empty path, a
+    // root that no file is found against: it is taken from the working
+    // directory, as the file is.
+    let path = std::path::absolute(path).ok()?;
+    let start = if path.is_dir() {
+        path.as_path()
+    } else {
+        path.parent()?
+    };
     start
         .ancestors()
         .find(|candidate| candidate.join("ndf.yaml").is_file())

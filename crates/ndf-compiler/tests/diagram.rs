@@ -1977,3 +1977,121 @@ fn changes_since_an_earlier_index_are_marked_on_the_clauses_documents_and_view()
     let plain = pto_diagram("asl/widget.asl", None, None, &[]);
     assert!(plain.graph.meta.get("facts").is_none());
 }
+
+/// A project in a temporary directory: `ndf.yaml` and `ndf.lock` with no
+/// dependencies, and `files` (relative path, text).
+fn temporary_project(manifest: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    fs::write(root.join("ndf.yaml"), manifest).unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    for (path, text) in files {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    directory
+}
+
+fn draw(root: &Path, file: &str, workflow: Option<&str>) -> GraphDocument {
+    let loaded = load_project(root).unwrap();
+    build_diagram(&DiagramRequest {
+        project_root: root,
+        manifest: &loaded.manifest,
+        graph: &loaded.graph,
+        dependencies: &loaded.dependencies,
+        file: &root.join(file),
+        group: GroupBy::None,
+        workflow,
+        view: None,
+    })
+    .unwrap()
+}
+
+#[test]
+fn files_of_one_stem_in_two_folders_are_two_documents_and_a_folder_is_one_outline_row() {
+    let unit = |id: &str| {
+        format!(
+            "// PTO-UNIT: {{\"id\":\"{id}\",\"surface\":\"tile\",\"classification\":[\"test\"],\"depends_on\":[]}}\nvar _X : bits(1);\n"
+        )
+    };
+    let (a_decode, b_decode, x, y) = (
+        unit("PTO-TILE-A-DECODE"),
+        unit("PTO-TILE-B-DECODE"),
+        unit("PTO-TILE-X"),
+        unit("PTO-TILE-Y"),
+    );
+    // In path order a/sub/y.asl comes between a/decode.asl and a/x.asl.
+    let directory = temporary_project(
+        "format_version: '0.2'\nproject: pto-spec\nroots: ['asl/**/*.asl']\nid_prefixes: [PTO]\ndomains: [architecture]\npolicies: {}\ndependencies: {}\n",
+        &[
+            ("asl/a/decode.asl", &a_decode),
+            ("asl/b/decode.asl", &b_decode),
+            ("asl/a/x.asl", &x),
+            ("asl/a/sub/y.asl", &y),
+        ],
+    );
+    let root = directory.path().canonicalize().unwrap();
+
+    let overview = draw(&root, "ndf.yaml", None);
+    let documents: Vec<(&str, &str)> = overview
+        .graph
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.label.as_str()))
+        .collect();
+    assert_eq!(
+        documents,
+        [
+            ("node:scope:root:asl/a/decode.asl", "asl/a/decode.asl"),
+            ("node:scope:root:y", "y"),
+            ("node:scope:root:x", "x"),
+            ("node:scope:root:asl/b/decode.asl", "asl/b/decode.asl"),
+        ]
+    );
+    // One row per folder, its documents together.
+    let outline = overview.hierarchy.as_ref().unwrap();
+    let folders: Vec<(String, usize)> = outline
+        .children
+        .iter()
+        .map(|row| (row.path.join("/"), row.children.len()))
+        .collect();
+    assert_eq!(
+        folders,
+        [
+            ("dir:asl/a".to_owned(), 2),
+            ("dir:asl/a/sub".to_owned(), 1),
+            ("dir:asl/b".to_owned(), 1),
+        ]
+    );
+    // A document named by its path is drawn by that name.
+    let b = draw(&root, "ndf.yaml", Some("asl/b/decode.asl"));
+    assert_eq!(b.graph.nodes[0].id, "node:scope:root:PTO-TILE-B-DECODE");
+}
+
+#[test]
+fn a_target_a_clause_names_twice_is_one_edge() {
+    let directory = temporary_project(
+        "format_version: '0.2'\nproject: demo\nroots: ['docs/*.md']\nid_prefixes: [D]\ndomains: [core]\npolicies: {}\ndependencies: {}\n",
+        &[(
+            "docs/a.md",
+            "---\ndoc_id: DOC-A\nstatus: draft\nauthority: normative\nowner: core\n---\n\n# A\n\n## Base {#D-001}\n<!-- ndf: kind=requirement modality=must refinement=L1 domain=core status=draft -->\n\nThe base MUST hold.\n\n## Uses {#D-002}\n<!-- ndf: kind=requirement modality=must refinement=L1 domain=core status=draft depends-on=D-001,D-001 -->\n\nIt MUST use the base.\n",
+        )],
+    );
+    let root = directory.path().canonicalize().unwrap();
+    let document = draw(&root, "docs/a.md", None);
+    let ids: Vec<&str> = document
+        .graph
+        .edges
+        .iter()
+        .map(|edge| edge.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        ["edge:port:node:scope:root:D-002:out->port:node:scope:root:D-001:in:depends-on"]
+    );
+}

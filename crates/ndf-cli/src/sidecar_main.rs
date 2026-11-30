@@ -36,8 +36,8 @@ use ndf_compiler::diagram::{
 };
 use ndf_compiler::edit::{
     CLAUSE_KINDS, DEFAULT_EDGE_ROLE, Declarer, Document, EditError, add_target, allocate_clause_id,
-    declaring_end, dependents, edge_roles_value, endpoint_name, new_clause_fields, remove_target,
-    resolve_target, set_field, verify,
+    declaring_end, dependents, edge_roles_value, endpoint_name, linking_role, new_clause_fields,
+    remove_target, resolve_target, set_field, verify,
 };
 use ndf_compiler::project::{LoadedProject, find_project_root, load_project};
 use ndf_core::model::NodeKind;
@@ -135,7 +135,8 @@ fn handle(request: &Value) -> Value {
     else {
         return error_response("", "", "missing 'file'", "parse_error", Value::Null);
     };
-    let path = PathBuf::from(file);
+    // A relative name is the working directory's, as `ndf diagram` takes it.
+    let path = std::path::absolute(file).unwrap_or_else(|_| PathBuf::from(file));
     let revision = revision_of(&path);
     let empty = Map::new();
     let args = request
@@ -467,7 +468,16 @@ fn mutate(file: &Path, op: &str, args: &Map<String, Value>) -> Result<Value, Edi
                 let to = to
                     .and_then(endpoint_name)
                     .ok_or_else(|| missing("to_port"))?;
-                let role = text("role").or_else(|| text("type"));
+                // A deletion that names no type takes the type of the one
+                // edge between the two (`linking_role`).
+                let role: Option<String> = match text("role").or_else(|| text("type")) {
+                    Some(role) => Some(role.to_owned()),
+                    None if op == "deleteEdge" => {
+                        linking_role(graph, &manifest.project, &from, &to)?
+                    }
+                    None => None,
+                };
+                let role = role.as_deref();
                 // The edit, declared by `declarer`'s clause, naming `target`.
                 let edit = |declarer: &str, target: &str| -> Result<(Document, Value), EditError> {
                     let span = document.find(declarer)?.clone();
@@ -529,11 +539,20 @@ fn mutate(file: &Path, op: &str, args: &Map<String, Value>) -> Result<Value, Edi
                 let name = text("parameterName")
                     .or_else(|| text("parameter"))
                     .ok_or_else(|| missing("parameterName"))?;
+                // An empty text removes the field; a value that is missing,
+                // or not one a field can hold, is refused, not taken for an
+                // empty one.
                 let value = args
                     .get("newValue")
                     .or_else(|| args.get("value"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                    .and_then(|value| match value {
+                        Value::String(text) => Some(text.clone()),
+                        Value::Number(number) => Some(number.to_string()),
+                        Value::Bool(flag) => Some(flag.to_string()),
+                        _ => None,
+                    })
+                    .ok_or_else(|| missing("newValue"))?;
+                let value = value.as_str();
                 let span = document.find(entity)?.clone();
                 let mut fields = document.metadata(&span);
                 set_field(&mut fields, name, value)?;

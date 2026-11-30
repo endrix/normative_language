@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+# `cargo run -p ndf-cli` (scripts/ndf) runs ndf, not ndf-sidecar.
+default-run = "ndf"
 
 [[bin]]
 name = "ndf"

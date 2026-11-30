@@ -53,6 +53,8 @@ All notable changes to NDF are documented here.
   clause outside the document drills into the document that holds it, a
   target in a locked graph dependency is drawn with its source in that
   checkout. A project without dependencies is drawn without an `ndf.lock`.
+  A file without a `document` node is named by its stem, or by its path when
+  another document, or the project, has that name.
   `ndf-sidecar` edits documents: `createNode`, `renameNode`, `deleteNode`,
   `connect`, `deleteEdge` and `updateNodeParameter`, each computed on the text,
   re-parsed before it is written and refused when the result parses worse,

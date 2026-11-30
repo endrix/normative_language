@@ -12,7 +12,7 @@
 //! verifies and writes, so the sidecar's revision discipline stays in one
 //! place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use ndf_core::model::{DiagnosticSeverity, Graph, NodeKind};
@@ -87,7 +87,8 @@ pub const EDGE_ROLES: &[(&str, &str)] = &[
     ("blocks-by", "Blocked by: the target holds this clause"),
     ("supersedes", "Supersedes: this clause replaces the target"),
     ("conforms-to", "Conforms to: a contract in another project"),
-    ("tracks", "Tracks: a watch on another project's clause"),
+    // Not `tracks`: a clause that tracks must also say `expected=absent`,
+    // which a line drawn on the diagram does not.
 ];
 
 /// The edge type a connection takes when the consumer names none.
@@ -574,13 +575,6 @@ pub fn resolve_target(graph: &Graph, project: &str, name: &str) -> Result<String
             )),
         };
     }
-    if let Some((other, id)) = name.split_once('/') {
-        return Ok(if other == project {
-            id.to_owned()
-        } else {
-            format!("ndf://{other}/{id}")
-        });
-    }
     if graph
         .nodes
         .iter()
@@ -596,8 +590,21 @@ pub fn resolve_target(graph: &Graph, project: &str, name: &str) -> Result<String
         })
         .map(|node| node.id.local_id())
         .collect();
+    // A title may hold a `/` (`Read/Write ordering`): only a name no clause
+    // has is read as another project's clause, `project/ID`.
+    let other_project = name
+        .split_once('/')
+        .filter(|(other, id)| !other.is_empty() && looks_like_id(id));
     match by_title.as_slice() {
         [one] => Ok((*one).to_owned()),
+        [] if other_project.is_some() => {
+            let (other, id) = other_project.expect("matched as some");
+            Ok(if other == project {
+                id.to_owned()
+            } else {
+                format!("ndf://{other}/{id}")
+            })
+        }
         [] if looks_like_id(name) => Ok(name.to_owned()),
         [] => Err(EditError::new(
             "node_not_found",
@@ -777,6 +784,63 @@ pub fn declaring_end(graph: &Graph, project: &str, role: &str, from: &str, to: &
     match (layer(from), layer(to)) {
         (Some(from), Some(to)) if from <= to => Declarer::To,
         _ => Declarer::From,
+    }
+}
+
+/// The type of the edge between `a` and `b`, either way, when a consumer
+/// deletes a connection without naming its type (a cut, say): without it the
+/// first target list of either end that names the other would go, whatever
+/// its type, and a refinement drawn from the refined clause would take a
+/// `depends-on` of that clause with it. `None` when no edge links them (the
+/// deletion then says so); `ambiguous_edge` when edges of several types do.
+pub fn linking_role(
+    graph: &Graph,
+    project: &str,
+    a: &str,
+    b: &str,
+) -> Result<Option<String>, EditError> {
+    let (Ok(a), Ok(b)) = (
+        resolve_target(graph, project, a),
+        resolve_target(graph, project, b),
+    ) else {
+        return Ok(None);
+    };
+    let is = |id: &ndf_core::identity::NodeId, name: &str| {
+        if name.starts_with("ndf://") {
+            id.uri() == name
+        } else {
+            id.project_id() == project && id.local_id() == name
+        }
+    };
+    let roles: BTreeSet<&str> = graph
+        .edges
+        .iter()
+        .filter(|edge| {
+            (is(&edge.source, &a) && is(&edge.target, &b))
+                || (is(&edge.source, &b) && is(&edge.target, &a))
+        })
+        .map(|edge| edge.edge_type.as_str())
+        .collect();
+    match roles.len() {
+        0 => Ok(None),
+        1 => Ok(roles.into_iter().next().map(str::to_owned)),
+        _ => Err(EditError::new(
+            "ambiguous_edge",
+            format!(
+                "{a} and {b} are linked by {} edges ({}); name the one to delete by its role",
+                roles.len(),
+                roles.iter().copied().collect::<Vec<_>>().join(", ")
+            ),
+        )
+        .with(
+            "roles",
+            Value::Array(
+                roles
+                    .iter()
+                    .map(|role| Value::String((*role).to_owned()))
+                    .collect(),
+            ),
+        )),
     }
 }
 

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use ndf_compiler::edit::{
     CLAUSE_KINDS, Document, EDGE_ROLES, add_target, allocate_clause_id, dependents, endpoint_name,
-    new_clause_fields, remove_target, resolve_target, set_field, verify,
+    linking_role, new_clause_fields, remove_target, resolve_target, set_field, verify,
 };
 use ndf_compiler::project::load_project;
 use serde_json::json;
@@ -252,5 +252,83 @@ fn ids_and_targets_resolve_across_the_project() {
     assert_eq!(endpoint_name(&json!("'in'")).as_deref(), Some("in"));
     assert_eq!(endpoint_name(&json!(3)), None);
     assert_eq!(CLAUSE_KINDS.len(), 13);
-    assert_eq!(EDGE_ROLES.len(), 15);
+    assert_eq!(EDGE_ROLES.len(), 14);
+}
+
+/// A Markdown project of one document, `text`, in a temporary directory.
+fn one_document_project(text: &str) -> (tempfile::TempDir, ndf_core::model::Graph) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(
+        root.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: demo\nroots: ['docs/*.md']\nid_prefixes: [D]\ndomains: [core]\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/a.md"), text).unwrap();
+    let graph = load_project(root).unwrap().graph;
+    (directory, graph)
+}
+
+const LINKED: &str = "---\ndoc_id: DOC-A\nstatus: draft\nauthority: normative\nowner: core\n---\n\n# A\n\n## Read/Write ordering {#D-001}\n<!-- ndf: kind=requirement modality=must refinement=L1 domain=core status=draft depends-on=D-002 -->\n\nReads and writes MUST be ordered.\n\n## Ordering buffer {#D-002}\n<!-- ndf: kind=requirement modality=must refinement=L2 domain=core status=draft refines=D-001 -->\n\nA buffer MUST order them.\n\n## Drain {#D-003}\n<!-- ndf: kind=requirement modality=must refinement=L2 domain=core status=draft refines=D-001 -->\n\nThe buffer MUST drain.\n";
+
+#[test]
+fn a_title_with_a_slash_names_its_clause_and_only_a_name_no_clause_has_names_another_project() {
+    let (_directory, graph) = one_document_project(LINKED);
+    assert_eq!(
+        resolve_target(&graph, "demo", "Read/Write ordering").unwrap(),
+        "D-001"
+    );
+    assert_eq!(
+        resolve_target(&graph, "demo", "pto-spec/PTO-INST-X").unwrap(),
+        "ndf://pto-spec/PTO-INST-X"
+    );
+    assert_eq!(
+        resolve_target(&graph, "demo", "demo/D-002").unwrap(),
+        "D-002"
+    );
+    assert_eq!(
+        resolve_target(&graph, "demo", "Read/Write nothing")
+            .unwrap_err()
+            .code,
+        "node_not_found"
+    );
+}
+
+#[test]
+fn a_deletion_without_a_role_takes_the_one_edge_between_the_two_and_refuses_several() {
+    let (_directory, graph) = one_document_project(LINKED);
+    // D-003 refines D-001 and nothing else links them: either way round.
+    assert_eq!(
+        linking_role(&graph, "demo", "D-001", "D-003")
+            .unwrap()
+            .as_deref(),
+        Some("refines")
+    );
+    assert_eq!(
+        linking_role(&graph, "demo", "D-003", "Read/Write ordering")
+            .unwrap()
+            .as_deref(),
+        Some("refines")
+    );
+    // D-001 depends on D-002, which refines it: which one goes is not
+    // for the sidecar to guess.
+    let refused = linking_role(&graph, "demo", "D-001", "D-002").unwrap_err();
+    assert_eq!(refused.code, "ambiguous_edge");
+    assert_eq!(refused.details["roles"], json!(["depends-on", "refines"]));
+    // Not linked: nothing to take.
+    assert_eq!(
+        linking_role(&graph, "demo", "D-002", "D-003").unwrap(),
+        None
+    );
+}
+
+#[test]
+fn tracks_is_not_offered_as_a_role_a_line_can_take() {
+    assert!(EDGE_ROLES.iter().all(|(role, _)| *role != "tracks"));
 }
