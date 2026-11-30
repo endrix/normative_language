@@ -2095,3 +2095,84 @@ fn a_target_a_clause_names_twice_is_one_edge() {
         ["edge:port:node:scope:root:D-002:out->port:node:scope:root:D-001:in:depends-on"]
     );
 }
+
+#[test]
+fn an_overview_document_with_a_document_node_counts_its_changes_too() {
+    use ndf_compiler::changes::Changes;
+    use ndf_compiler::index::{BuildProvenance, NdfIndex, build_index};
+
+    let root = diagram_fixture_root();
+    let loaded = load_project(&root).unwrap();
+    let mut before = loaded.graph.clone();
+    let at = before
+        .nodes
+        .iter()
+        .position(|node| node.id.local_id() == "FWD-ADM-001")
+        .unwrap();
+    before.nodes[at].body = "An earlier text.".to_owned();
+    let directory = tempdir().unwrap();
+    let index = directory.path().join("before.sqlite");
+    build_index(
+        &before,
+        &index,
+        &BuildProvenance {
+            project_commits: vec![(loaded.manifest.project.clone(), "0".repeat(40))],
+            format_version: "0.2".to_owned(),
+            ir_version: "0.1".to_owned(),
+            tool_version: "0.1.0".to_owned(),
+            normative_roots: Vec::new(),
+        },
+    )
+    .unwrap();
+    let changes = Changes::between(
+        &NdfIndex::open(&index).unwrap(),
+        &loaded.graph,
+        &loaded.manifest.project,
+        Some("v1"),
+    )
+    .unwrap();
+    let overview = build_diagram_with_changes(
+        &DiagramRequest {
+            project_root: &root,
+            manifest: &loaded.manifest,
+            graph: &loaded.graph,
+            dependencies: &loaded.dependencies,
+            file: &root.join("ndf.yaml"),
+            group: GroupBy::None,
+            workflow: None,
+            view: None,
+        },
+        &changes,
+    )
+    .unwrap();
+    let forwarding = overview
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "node:scope:root:DOC-FORWARDING")
+        .unwrap();
+    assert_eq!(forwarding.meta["ndf"]["kind"], "document");
+    assert!(
+        forwarding.meta["badges"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({ "text": "1 changed", "tone": "warning" })),
+        "{:?}",
+        forwarding.meta["badges"]
+    );
+    assert!(
+        forwarding.meta["facts"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({ "label": "Since v1", "value": "1 modified" }))
+    );
+}
+
+#[test]
+fn the_decisions_trace_is_labelled_as_its_view_is_offered() {
+    assert_eq!(ndf_compiler::diagram::view_label("affects"), "Decisions");
+    assert_eq!(
+        ndf_compiler::diagram::view_label("refines"),
+        "Refinement trace"
+    );
+}

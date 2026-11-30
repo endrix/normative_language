@@ -577,6 +577,16 @@ fn test_entities(
                 )
                 .expect("non-empty built-in edge type"),
             );
+            // As a unit's: the node it names, kept once per project
+            // (parse_project), whichever file emits it first.
+            if dependency == SYNTHETIC_DECODER_ALIAS
+                && !result
+                    .nodes
+                    .iter()
+                    .any(|node| node.id.local_id() == SYNTHETIC_DECODER_ID)
+            {
+                result.nodes.push(synthetic_decoder_node(project)?);
+            }
         }
         attributes.insert("scaffold_unit".to_owned(), unit_id);
     }

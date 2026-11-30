@@ -297,6 +297,12 @@ pub fn group_by(group: &DiagramGroup) -> ndf_compiler::diagram::GroupBy<'_> {
     }
 }
 
+/// What `ndf diagram --since INDEX [--since-label TEXT]` asks to mark.
+pub struct Since<'a> {
+    pub index: &'a Path,
+    pub label: Option<&'a str>,
+}
+
 /// The diagram of the document at `file`, and whether it is clean: built from
 /// a project that loaded and carrying no error diagnostic. A project that
 /// fails to load (a missing lock, a dirty dependency) yields a partial document
@@ -306,12 +312,7 @@ pub fn group_by(group: &DiagramGroup) -> ndf_compiler::diagram::GroupBy<'_> {
 ///
 /// `discovery` names sources the project does not declare that are read as
 /// well (`--discover`); empty, the project is exactly its declared roots.
-/// What `ndf diagram --since INDEX [--since-label TEXT]` asks to mark.
-pub struct Since<'a> {
-    pub index: &'a Path,
-    pub label: Option<&'a str>,
-}
-
+/// `since` marks what changed since an earlier index (`Changes::mark`).
 pub fn diagram_document(
     file: &Path,
     group: ndf_compiler::diagram::GroupBy<'_>,

@@ -494,7 +494,7 @@ lock 校验已检出的依赖，禁止获取未锁定分支。脏的本地覆盖
 工具依赖的精确 revision 和洁净度，但只为显式标记的图依赖加载并校验只读
 外部图。构建较早的 Git revision（`ndf build --revision`）时，每个图依赖都
 从其检出的对象中按锁定的 commit 读取，工具依赖不做校验；这种构建不是发布
-构建。
+构建，且其索引不记录这一点，因此发布流程不得（MUST NOT）以这种索引为输入。
 
 旧语法只能通过具名 adapter 接受。DavinciOO adapter 把 `kind=req`、
 `level=must`、`layer=L1`、`status=stable` 映射为规范的
@@ -514,8 +514,9 @@ roots 包含它们时读取，或在显式使用 `--discover pto-tests` 时读�
 的架构决策记录（ADR）在显式使用 `--discover pto-adrs` 时由 `pto-adr` adapter
 读取：每条记录是一个 `decision` 节点，以 `affects` 边指向其列出的每个
 clause 或 unit，并以 `supersedes` 边指向其取代的每个 ADR。带任一标志构建的
-索引都不是发布输入。每个 unit 带有 `asl_digest`，即其 ASL 代码与机器记录的
-指纹（不含说明性注释、排版和评审记录）；`ndf diff` 比较该指纹，因此 unit
+索引都不是发布输入；索引本身不记录这些标志。每个 unit 带有 `asl_digest`，即其所在
+文件的 ASL 代码与机器记录的指纹（不含说明性注释、排版和评审记录；同一文件中的
+unit 共享该指纹）；`ndf diff` 比较该指纹，因此 unit
 代码的改动会被报告为修改。
 
 PTO 状态记录严格采用以下创作形态：

@@ -189,17 +189,32 @@ fn an_unresolved_target_is_kept_on_a_boundary_decision_and_warned_otherwise() {
 }
 
 #[test]
-fn only_an_adr_with_a_json_front_matter_is_one() {
-    let record = "---\n{\"id\": \"ADR-X-0001\"}\n---\n# X\n";
-    assert!(is_adr("ADR-X-0001-x.md", record));
-    assert!(!is_adr("0000-template.md", record));
-    assert!(!is_adr("ADR-X-0001-x.txt", record));
-    assert!(!is_adr("ADR-X-0001-x.md", "---\ndoc_id: DOC-X\n---\n# X\n"));
-    assert!(!is_adr("ADR-X-0001-x.md", "# X\n"));
-    assert!(!is_adr(
-        "ADR-X-0001-x.md",
-        "---\n{\"id\": \"ADR-X-0001\"}\n"
-    ));
+fn an_adr_is_found_by_its_name_and_a_broken_record_is_reported_not_left_out() {
+    assert!(is_adr("ADR-X-0001-x.md"));
+    assert!(!is_adr("0000-template.md"));
+    assert!(!is_adr("ADR-X-0001-x.txt"));
+    // A record discovery finds by name, whose front matter is broken: each
+    // is reported, none silently dropped.
+    let manifest = manifest();
+    let path = root().join("docs/status/decisions/ADR-TILE-0099-broken.md");
+    for text in [
+        "---\ndoc_id: DOC-X\n---\n# X\n",
+        "# X\n",
+        "---\n{\"id\": \"ADR-TILE-0099\"}\n",
+        "\u{feff}---\n{\"id\": \"ADR-TILE-0099\"}\n---\n",
+    ] {
+        let parsed = parse_pto_adr_text(text, &path, &manifest).unwrap();
+        assert!(parsed.nodes.is_empty(), "{text:?}");
+        assert_eq!(
+            parsed
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.code.as_str())
+                .collect::<Vec<_>>(),
+            ["NDF-ADR-001"],
+            "{text:?}"
+        );
+    }
 }
 
 #[test]

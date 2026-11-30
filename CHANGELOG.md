@@ -28,11 +28,17 @@ All notable changes to NDF are documented here.
   graph dependencies are read at their locked commits from their checkouts'
   objects, tool-only dependencies are not verified (`NDF-REV-001` to
   `NDF-REV-003`).
-- A PTO ASL unit carries `asl_digest`, a SHA-256 of its ASL code and machine
-  records with comments, layout and the `PTO-REVIEW` record left out, and
-  `ndf diff` reports a unit whose fingerprint changed as modified. PTO release
+- A PTO ASL unit carries `asl_digest`, a SHA-256 of its file's ASL code and
+  machine records with comments, layout and the `PTO-REVIEW` record left out
+  (units of one file share it), and `ndf diff` reports a unit whose
+  fingerprint changed as modified. PTO release
   impact ignores it. The PTO adapter's golden outputs gain the attribute and
-  nothing else.
+  nothing else. To compare a binary from before it with
+  `scripts/check-markdown-parity`, pass
+  `--allow scripts/parity-allow-asl-digest.txt`.
+- An index built with `--revision` or `--discover` records nothing of how it
+  was built, so it cannot be told from a release build by reading it: keep it
+  out of release inputs.
 - `ndf diagram --since INDEX [--since-label TEXT]` marks what changed since an
   earlier index (`ndf diff`'s rules): a badge and a fact on each changed clause,
   a count on each document of the overview, totals and removed clauses in the

@@ -46,7 +46,8 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = JsonFormat::Json)]
         format: JsonFormat,
         /// Also read sources the manifest does not declare (repeatable).
-        /// Off by default; an index built with it is not a release input.
+        /// Off by default; an index built with it is not a release input,
+        /// and it does not record the flag.
         #[arg(long, value_enum)]
         discover: Vec<DiscoverSource>,
         /// Build the project as it was at this Git revision (a tag, a

@@ -39,10 +39,8 @@ const UNRESOLVED: &str = "NDF-ADR-002";
 /// Whether a file under [`PTO_ADRS_DIR`] is an ADR `--discover pto-adrs`
 /// reads: named `ADR-*.md` (so not the `0000-template.md`), its text opening
 /// with a front matter whose first line is a JSON object's `{`.
-pub fn is_adr(name: &str, text: &str) -> bool {
-    name.starts_with("ADR-")
-        && name.ends_with(".md")
-        && front_matter(text).is_some_and(|(json, _)| json.trim_start().starts_with('{'))
+pub fn is_adr(name: &str) -> bool {
+    name.starts_with("ADR-") && name.ends_with(".md")
 }
 
 /// The text between the first two `---` lines, and the line it starts on.

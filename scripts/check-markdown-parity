@@ -19,6 +19,8 @@ changes); the parity check itself runs without them.
 An allowlist file holds one `fnmatch` pattern per line, matched against
 `<project>::<command>`; a difference that matches is reported but does not
 fail. Blank lines and lines starting with `#` are ignored.
+`scripts/parity-allow-asl-digest.txt` is the one to use against a baseline
+from before the PTO unit fingerprint (`asl_digest`).
 
 Exit status: 0 when every compared output is identical (or allowed), 1 when
 any differs, 2 on a usage error.

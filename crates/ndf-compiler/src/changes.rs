@@ -208,7 +208,13 @@ impl Changes {
             .canonicalize()
             .unwrap_or_else(|_| project_root.to_path_buf());
         for node in &mut document.graph.nodes {
-            if let Some(ndf) = node.meta.get("ndf") {
+            // An overview document with a `document` node carries its facts
+            // too: it is counted below, not marked as a clause.
+            let clause = node
+                .meta
+                .get("ndf")
+                .filter(|ndf| ndf["kind"].as_str() != Some("document"));
+            if let Some(ndf) = clause {
                 // A clause: marked when it changed.
                 let change = ndf["id"].as_str().and_then(|uri| self.changed.get(uri));
                 if let Some(change) = change {

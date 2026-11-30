@@ -297,11 +297,9 @@ fn discover_pto_adrs(root: &Path, declared: &GlobSet) -> Result<Vec<PathBuf>, Co
         if declared.is_match(relative) {
             continue;
         }
-        let text = fs::read_to_string(&path).map_err(|source| CompilerError::Read {
-            path: path.clone(),
-            source,
-        })?;
-        if pto_adr::is_adr(name, &text) {
+        // By name only: a record whose front matter is broken still goes to
+        // the adapter, which says so (NDF-ADR-001), rather than leaving it out.
+        if pto_adr::is_adr(name) {
             found.push(path);
         }
     }

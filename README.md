@@ -99,9 +99,10 @@ adds the commit as `revision`. A graph dependency is read at the commit that
 revision's `ndf.lock` pins, from the objects of its local checkout, wherever
 that checkout's HEAD is now. A tool-only dependency is not read by a build and
 an old revision has no checkout of it, so it is not verified: a build at a
-revision is not a release build. A PTO-SPEC ASL unit carries a fingerprint of
-its code (`asl_digest`, see `docs/adapters/pto-asl.md`), so `ndf diff` reports
-a unit whose code changed as modified. `NDF-REV-001` reports a revision the
+revision is not a release build, and the index does not record that it is
+not, so keep it out of release inputs. A PTO-SPEC ASL unit carries a
+fingerprint of its file's code (`asl_digest`, see `docs/adapters/pto-asl.md`),
+so `ndf diff` reports a unit whose code changed as modified. `NDF-REV-001` reports a revision the
 repository does not have (or a root outside a work tree), `NDF-REV-002` a
 revision at which the project had no `ndf.yaml`, and `NDF-REV-003` a locked
 dependency commit its checkout does not have yet.

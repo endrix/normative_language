@@ -915,3 +915,49 @@ fn a_unit_carries_its_files_fingerprint_and_nothing_else_does() {
         ]
     );
 }
+
+#[test]
+fn a_scaffold_that_alone_depends_on_the_generated_decoders_has_their_node() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("ndf.yaml"),
+        "format_version: '0.2'\nproject: pto-spec\nroots: ['asl/**/*.asl']\nid_prefixes: [PTO]\ndomains: [tile]\npolicies: {}\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ndf.lock"),
+        "format_version: '0.1'\ndependencies: {}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("asl")).unwrap();
+    fs::write(
+        root.join("asl/widget.asl"),
+        "// PTO-UNIT: {\"id\":\"PTO-TILE-WIDGET\",\"surface\":\"tile\",\"classification\":[\"widget\"],\"depends_on\":[]}\nvar _W : bits(1);\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("tests/asl/widget")).unwrap();
+    fs::write(
+        root.join("tests/asl/widget/decode-001.asl"),
+        "// PTO-UNIT: {\"id\":\"PTO-TEST-TILE-WIDGET-DECODE-001\",\"surface\":\"tile\",\"classification\":[\"widget\"],\"depends_on\":[\"generated:decoders\"]}\n// PTO-TEST: {\"id\":\"PTO-AVS-TILE-WIDGET-DECODE-001\",\"source\":\"asl/widget.asl\",\"requirements\":[\"PTO-TILE-WIDGET\"],\"kind\":\"decode\",\"summary\":\"The widget decodes\",\"pass_condition\":\"it decodes\",\"related_sources\":[\"asl/widget.asl\"]}\n",
+    )
+    .unwrap();
+
+    let loaded = load_project_with(root, &[Discovery::PtoTests]).unwrap();
+    let decoders: Vec<_> = loaded
+        .graph
+        .nodes
+        .iter()
+        .filter(|node| node.id.local_id() == "PTO-SYNTHETIC-GENERATED-DECODERS")
+        .collect();
+    assert_eq!(decoders.len(), 1);
+    assert!(
+        loaded
+            .graph
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != "NDF-EDGE-001"),
+        "{:?}",
+        loaded.graph.diagnostics
+    );
+}

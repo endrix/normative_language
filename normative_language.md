@@ -499,7 +499,8 @@ cleanliness of every tool-only dependency, but it loads and validates a
 read-only external graph only for explicitly marked graph dependencies. A
 build of an earlier Git revision (`ndf build --revision`) reads each graph
 dependency at its locked commit from the objects of its checkout and does not
-verify tool-only dependencies; it is not a release build.
+verify tool-only dependencies; it is not a release build, and its index does
+not record that, so a release process MUST NOT take such an index as input.
 
 Legacy syntax is accepted only through named adapters. The DavinciOO adapter
 maps `kind=req`, `level=must`, `layer=L1`, and `status=stable` to canonical
@@ -521,9 +522,10 @@ files are read when the project's roots include them, or on request with
 request with `--discover pto-adrs`, by a `pto-adr` adapter: each is a
 `decision` node with an `affects` edge to each clause or unit it names and a
 `supersedes` edge to each ADR it replaces. An index built with either flag is
-not a release input. A unit carries `asl_digest`, a fingerprint of its ASL code
-and machine records (prose comments, layout and review records excluded), which
-`ndf diff` compares so that a change of a unit's code is a modification.
+not a release input; the index does not record the flag. A unit carries
+`asl_digest`, a fingerprint of its file's ASL code and machine records (prose
+comments, layout and review records excluded; the units of one file share it),
+which `ndf diff` compares so that a change of a unit's code is a modification.
 
 PTO state records use exactly this authored shape:
 

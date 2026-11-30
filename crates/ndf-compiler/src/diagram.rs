@@ -461,6 +461,7 @@ pub fn views_meta() -> Value {
 pub fn view_label(edge_type: &str) -> String {
     VIEWS
         .iter()
+        .chain(std::iter::once(&DECISION_VIEW))
         .find(|(id, _)| *id == edge_type)
         .map(|(_, label)| (*label).to_owned())
         .unwrap_or_else(|| edge_type.to_owned())
