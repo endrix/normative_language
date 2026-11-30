@@ -907,4 +907,3 @@ This finishes 5.2. normative_language `39e7dbb` adds the marks, and ndf-ide
 - **Gates:** fmt, clippy and 171 tests pass. Markdown parity: 663 outputs, 0
   differ (the PTO outputs differ only by `asl_digest`, as in `9b0a19e`).
   ndf-ide: 74 tests pass, and tsc and esbuild build.
-
