@@ -6,6 +6,28 @@ All notable changes to NDF are documented here.
 
 ### Added
 
+- `ndf diagram` emits one document as a diagram graph document (`--format
+  graph` for a diagram consumer, `--format json` for the envelope, `--group
+  refinement|domain` for one container per layer or domain), with header
+  badges for modality, layer and a non-active status and a facts list per
+  clause; the `ndf-sidecar` binary answers a diagram platform's
+  `getCapabilities` and `exportGraph` operations over the sidecar protocol.
+  `--workflow NAME` names the unit (the project, a document by id or title, a
+  clause by id) and `--view TYPE` draws its trace along one edge type through
+  the whole project; `ndf diagram ndf.yaml` is the project overview, one node
+  per document with the edges between documents added up. Every document
+  carries the project outline (`hierarchy`) and its views (`meta.views`); a
+  clause outside the document drills into the document that holds it, a
+  target in a locked graph dependency is drawn with its source in that
+  checkout. A project without dependencies is drawn without an `ndf.lock`.
+  A file without a `document` node is named by its stem, or by its path when
+  another document, or the project, has that name.
+  `ndf-sidecar` edits documents: `createNode`, `renameNode`, `deleteNode`,
+  `connect`, `deleteEdge` and `updateNodeParameter`, each computed on the text,
+  re-parsed before it is written and refused when the result parses worse,
+  with `expectedRevision` conflicts; its capabilities list the edge types as
+  `edgeRoles`. `ndf_compiler::edit` holds the text operations and
+  `markdown::parse_markdown_text` parses a document from text.
 - Standalone Rust 1.94.0 knowledge compiler and versioned JSON CLI.
 - Canonical graph IR 0.1 with project-scoped `ndf://` identities.
 - Strict Markdown, PTO ASL, repository, test, and evidence adapters.

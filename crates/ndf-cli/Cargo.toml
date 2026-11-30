@@ -4,10 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+# `cargo run -p ndf-cli` (scripts/ndf) runs ndf, not ndf-sidecar.
+default-run = "ndf"
 
 [[bin]]
 name = "ndf"
 path = "src/main.rs"
+
+[[bin]]
+name = "ndf-sidecar"
+path = "src/sidecar_main.rs"
 
 [dependencies]
 clap.workspace = true
@@ -15,6 +21,7 @@ ndf-compiler.workspace = true
 ndf-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
